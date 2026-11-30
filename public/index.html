@@ -826,15 +826,6 @@
             const looksLikeHtml = contentType.includes('text/html') || trimmedResponse.startsWith('<');
 
             if (serverError) {
-                if (parsedData && Array.isArray(parsedData.results) && parsedData.results.length > 0) {
-                    const modelDetails = parsedData.results
-                        .filter(item => item && item.error)
-                        .map(item => `${item.model || 'model'}: ${item.error}`)
-                        .join(' | ');
-                    if (modelDetails) {
-                        return `Feil fra server (${status}): ${serverError} (${modelDetails})`;
-                    }
-                }
                 return `Feil fra server (${status}): ${serverError}`;
             }
 
@@ -945,6 +936,9 @@
 
             if (item.error) {
                 html += `<div class="model-error"><strong>Feil:</strong> ${escapeHtml(item.error)}</div>`;
+                if (item.requestId) {
+                    html += `<p class="result-model-id">Forespørsels-ID: ${escapeHtml(item.requestId)}</p>`;
+                }
                 html += '</div>';
                 return html;
             }
@@ -1275,7 +1269,8 @@ Treat this strictly as photographic restoration and color correction, not scene 
                     }
                 }
 
-                if (!response.ok) {
+                const hasModelResults = Array.isArray(data?.results) && data.results.length > 0;
+                if (!response.ok && !hasModelResults) {
                     throw new Error(buildErrorMessage(response, data, responseText));
                 }
 
@@ -1290,7 +1285,8 @@ Treat this strictly as photographic restoration and color correction, not scene 
                 const hasSuccess = results.some((item) => (item.image || item.text) && !item.error);
                 resultDiv.className = hasSuccess ? 'result success' : 'result error';
                 const cardsHtml = results.map(renderModelCard).join('');
-                document.getElementById('resultText').innerHTML = `<div class="result-grid">${cardsHtml}</div>`;
+                const summaryHtml = !response.ok && data.error ? `<p>${escapeHtml(data.error)}</p>` : '';
+                document.getElementById('resultText').innerHTML = `${summaryHtml}<div class="result-grid">${cardsHtml}</div>`;
                 
             } catch (error) {
                 console.error('Frontend error:', error);

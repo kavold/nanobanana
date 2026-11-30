@@ -15,9 +15,11 @@ function close(server) {
   return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
 
-test('default, exact sizes, and Lite resolution use the selected model capabilities', async (t) => {
+test('image generation uses selected model capabilities and reports provider failures', async (t) => {
   const upstreamRequests = [];
   const descriptionRequests = [];
+  let geminiFailure;
+  let openaiBlocked = false;
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -37,6 +39,16 @@ test('default, exact sizes, and Lite resolution use the selected model capabilit
       return;
     }
     upstreamRequests.push(recordedRequest);
+    if (geminiFailure && req.url.includes(':generateContent')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(geminiFailure));
+      return;
+    }
+    if (openaiBlocked && req.url === '/images/edits') {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'X-Request-Id': 'req_image_test' });
+      res.end(JSON.stringify({ error: { code: 'moderation_blocked', message: 'Rejected' } }));
+      return;
+    }
     if (req.url === '/sample') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
       res.end(Buffer.from(ONE_PIXEL_PNG, 'base64'));
@@ -85,7 +97,13 @@ test('default, exact sizes, and Lite resolution use the selected model capabilit
     form.set('prompt', 'A test image');
     form.set('imageTitle', 'Høstkampanje kundemøte');
     form.set('imageKeywords', 'kundedata, høst');
-    for (const [key, value] of Object.entries(fields)) form.set(key, value);
+    for (const [key, value] of Object.entries(fields)) {
+      if (Array.isArray(value)) {
+        for (const item of value) form.append(key, item);
+      } else {
+        form.set(key, value);
+      }
+    }
     const imageCount = withReferenceImage === true ? 1 : Number(withReferenceImage) || 0;
     for (let index = 0; index < imageCount; index++) {
       form.append('images', new Blob([Buffer.from(ONE_PIXEL_PNG, 'base64')], { type: 'image/png' }), `reference-${index}.png`);
@@ -207,4 +225,31 @@ test('default, exact sizes, and Lite resolution use the selected model capabilit
   assert.equal(descriptionRequests.at(-1).body.generationConfig.responseMimeType, 'application/json');
   assert.equal(descriptionRequests.at(-1).body.contents[0].parts[1].inlineData.mimeType, 'image/jpeg');
 
+  openaiBlocked = true;
+  geminiFailure = { candidates: [{ finishReason: 'NO_IMAGE' }] };
+  const comparison = { models: ['gemini-3-pro-image', 'gpt-image-2.5-sunburst'], aspectRatio: '3:4', resolution: '1K' };
+  const mixedFailure = await generate(comparison, true);
+  assert.equal(mixedFailure.response.status, 502);
+  const [emptyResult, openaiResult] = mixedFailure.data.results;
+  assert.match(emptyResult.error, /verken bilde eller tekst/);
+  assert.equal(emptyResult.debug.attempts.length, 2);
+  assert.match(emptyResult.debug.attempts[0].summary, /finishReason=NO_IMAGE/);
+  assert.equal(openaiResult.errorCode, 'CONTENT_BLOCKED');
+  assert.equal(openaiResult.requestId, 'req_image_test');
+
+  for (const responseBody of [
+    { candidates: [{ finishReason: 'IMAGE_SAFETY' }] },
+    { promptFeedback: { blockReason: 'SAFETY' } }
+  ]) {
+    geminiFailure = responseBody;
+    const start = upstreamRequests.length;
+    const allBlocked = await generate(comparison, true);
+    assert.equal(allBlocked.response.status, 422);
+    assert.equal(allBlocked.data.results[0].errorCode, 'CONTENT_BLOCKED');
+    assert.equal(allBlocked.data.results[0].debug.attempts.length, 1);
+    assert.equal(upstreamRequests.length - start, 2);
+  }
+  assert.ok(upstreamRequests.filter((request) => request.path.includes(':generateContent')).every((request) =>
+    !request.body.safetySettings && !request.body.generationConfig?.safetySettings
+  ));
 });

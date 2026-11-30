@@ -594,12 +594,10 @@ const OPENAI_MAX_IMAGE_EDGE = 3840;
 const OPENAI_MAX_IMAGE_RATIO = 3;
 const OPENAI_SIZE_MULTIPLE = 16;
 const OPENAI_DEFAULT_SIZE_MODE = 'aspect';
-const RELAXED_SAFETY_SETTINGS = [
-  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
-  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
-  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
-  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
-];
+const GEMINI_BLOCKED_FINISH_REASONS = new Set([
+  'SAFETY', 'IMAGE_SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT',
+  'IMAGE_PROHIBITED_CONTENT', 'SPII', 'RECITATION', 'IMAGE_RECITATION'
+]);
 
 function normalizeSelectedModels(rawModels) {
   const values = Array.isArray(rawModels) ? rawModels : [rawModels];
@@ -637,6 +635,10 @@ function summarizeResponseForDebug(response) {
   }
   if (response.promptFeedback && response.promptFeedback.blockReasonMessage) {
     segments.push(`blockReasonMessage=${response.promptFeedback.blockReasonMessage}`);
+  }
+  const finishReason = response.candidates?.[0]?.finishReason;
+  if (finishReason) {
+    segments.push(`finishReason=${finishReason}`);
   }
   if (response.modelVersion) {
     segments.push(`modelVersion=${response.modelVersion}`);
@@ -880,61 +882,17 @@ function resolveOpenAIImageSize({ selectedModels, aspectRatio, resolution, opena
 }
 
 function buildAttemptPlan(resolution, includeAspectRatio) {
-  const rawAttempts = [];
-
-  rawAttempts.push({
-    resolution,
-    includeAspectRatio,
-    label: 'requested',
-    safetyMode: 'default'
-  });
-
+  const attempts = [{ resolution, includeAspectRatio, label: 'requested' }];
   if (includeAspectRatio) {
-    rawAttempts.push({
-      resolution,
-      includeAspectRatio: false,
-      label: 'no-aspect-ratio',
-      safetyMode: 'default'
-    });
+    attempts.push({ resolution, includeAspectRatio: false, label: 'no-aspect-ratio' });
   }
-
   if (resolution !== '1K') {
-    rawAttempts.push({
-      resolution: '1K',
-      includeAspectRatio,
-      label: 'fallback-1k',
-      safetyMode: 'default'
-    });
-    rawAttempts.push({
-      resolution: '1K',
-      includeAspectRatio: false,
-      label: 'fallback-1k-no-aspect-ratio',
-      safetyMode: 'default'
-    });
-  }
-
-  const defaultAttempts = [...rawAttempts];
-  for (const attempt of defaultAttempts) {
-    rawAttempts.push({
-      resolution: attempt.resolution,
-      includeAspectRatio: attempt.includeAspectRatio,
-      label: `${attempt.label}-relaxed-safety`,
-      safetyMode: 'relaxed'
-    });
-  }
-
-  const deduped = [];
-  const seen = new Set();
-  for (const attempt of rawAttempts) {
-    const key = `${attempt.resolution}|${attempt.includeAspectRatio}|${attempt.safetyMode}`;
-    if (seen.has(key)) {
-      continue;
+    attempts.push({ resolution: '1K', includeAspectRatio, label: 'fallback-1k' });
+    if (includeAspectRatio) {
+      attempts.push({ resolution: '1K', includeAspectRatio: false, label: 'fallback-1k-no-aspect-ratio' });
     }
-    seen.add(key);
-    deduped.push(attempt);
   }
-
-  return deduped;
+  return attempts;
 }
 
 function fileToGenerativePart(path, mimeType) {
@@ -1020,7 +978,14 @@ async function requestOpenAIImages(pathname, { jsonBody, formData }) {
   }
 
   if (!response.ok) {
-    throw new Error(getOpenAIErrorMessage(response.status, responseData, responseText));
+    const message = getOpenAIErrorMessage(response.status, responseData, responseText);
+    if (responseData?.error?.code === 'moderation_blocked' || /rejected by the safety system/i.test(message)) {
+      const error = new Error('OpenAI avviste forespørselen i modereringskontrollen.');
+      error.code = 'CONTENT_BLOCKED';
+      error.requestId = response.headers.get('x-request-id') || message.match(/\breq_[a-zA-Z0-9]+\b/)?.[0];
+      throw error;
+    }
+    throw new Error(message);
   }
 
   if (!responseData || !Array.isArray(responseData.data) || !responseData.data[0] || !responseData.data[0].b64_json) {
@@ -1065,6 +1030,10 @@ async function generateWithOpenAIImageModel(modelId, modelConfigMeta, requestCon
     const message = error && error.message ? error.message : 'Ukjent OpenAI-feil';
     console.error(`Image provider failed: ${modelId} (${error?.name || 'Error'})`);
     modelResult.error = message;
+    if (error?.code === 'CONTENT_BLOCKED') {
+      modelResult.errorCode = error.code;
+      modelResult.requestId = error.requestId;
+    }
     if (modelResult.debug.attempts.length === 0) {
       modelResult.debug.attempts.push({
         label: 'requested',
@@ -1360,8 +1329,6 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
     resolution,
     Boolean(modelConfigMeta.supportsAspectRatio && aspectRatio)
   );
-  let modelSucceeded = false;
-
   for (const attempt of attemptPlan) {
     const config = {
       responseModalities: ['TEXT', 'IMAGE'],
@@ -1378,12 +1345,8 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
       config.tools = [{ googleSearch: {} }];
     }
 
-    if (attempt.safetyMode === 'relaxed') {
-      config.safetySettings = RELAXED_SAFETY_SETTINGS;
-    }
-
     try {
-      console.log(`Calling model: ${modelId} (attempt=${attempt.label}, resolution=${attempt.resolution}, aspectRatio=${attempt.includeAspectRatio ? aspectRatio : 'none'}, safety=${attempt.safetyMode})`);
+      console.log(`Calling model: ${modelId} (attempt=${attempt.label}, resolution=${attempt.resolution}, aspectRatio=${attempt.includeAspectRatio ? aspectRatio : 'none'})`);
       const response = await genAI.models.generateContent({
         model: modelId,
         contents: [{ role: 'user', parts: parts.map((part) => typeof part === 'string' ? { text: part } : part) }],
@@ -1395,22 +1358,21 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
         label: attempt.label,
         resolution: attempt.resolution,
         aspectRatio: attempt.includeAspectRatio ? aspectRatio : null,
-        safetyMode: attempt.safetyMode,
         summary: debugSummary
       });
 
-      if (candidates.length === 0) {
-        modelResult.error = `Ingen kandidater returnert fra modellen (${debugSummary}).`;
-        continue;
+      const candidate = candidates[0];
+      const blockReason = response.promptFeedback?.blockReason;
+      const blockedPrompt = blockReason && blockReason !== 'BLOCKED_REASON_UNSPECIFIED';
+      if (blockedPrompt || GEMINI_BLOCKED_FINISH_REASONS.has(candidate?.finishReason)) {
+        modelResult.errorCode = 'CONTENT_BLOCKED';
+        modelResult.error = blockedPrompt
+          ? 'Gemini avviste forespørselen.'
+          : 'Gemini stoppet genereringen på grunn av en innholdsbegrensning.';
+        return modelResult;
       }
 
-      const content = candidates[0].content;
-      if (!content || !content.parts || content.parts.length === 0) {
-        modelResult.error = `Tom respons fra modellen (${debugSummary}).`;
-        continue;
-      }
-
-      for (const part of content.parts) {
+      for (const part of candidate?.content?.parts || []) {
         if (part.text) {
           modelResult.text = `${modelResult.text || ''}${part.text}`;
         } else if (part.inlineData && part.inlineData.data) {
@@ -1418,22 +1380,21 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
         }
       }
 
-      if (candidates[0].groundingMetadata) {
+      if (candidate?.groundingMetadata) {
         modelResult.groundingMetadata = {
-          searchEntryPoint: candidates[0].groundingMetadata.searchEntryPoint || null,
-          groundingChunks: candidates[0].groundingMetadata.groundingChunks || null,
-          webSearchQueries: candidates[0].groundingMetadata.webSearchQueries || null
+          searchEntryPoint: candidate.groundingMetadata.searchEntryPoint || null,
+          groundingChunks: candidate.groundingMetadata.groundingChunks || null,
+          webSearchQueries: candidate.groundingMetadata.webSearchQueries || null
         };
       }
 
       if (!modelResult.text && !modelResult.image) {
-        modelResult.error = `Modellen returnerte ingen brukbar tekst eller bilde (${debugSummary}).`;
+        modelResult.error = 'Gemini returnerte verken bilde eller tekst.';
         continue;
       }
 
       modelResult.error = null;
-      modelSucceeded = true;
-      break;
+      return modelResult;
     } catch (modelError) {
       console.error(`Image provider failed: ${modelId}, ${attempt.label} (${modelError?.name || 'Error'})`);
       const message = modelError && modelError.message
@@ -1443,7 +1404,6 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
         label: attempt.label,
         resolution: attempt.resolution,
         aspectRatio: attempt.includeAspectRatio ? aspectRatio : null,
-        safetyMode: attempt.safetyMode,
         summary: `exception=${message}`
       });
       modelResult.error = message;
@@ -1453,10 +1413,6 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
         break;
       }
     }
-  }
-
-  if (!modelSucceeded && modelResult.error && modelResult.debug.attempts.length > 0) {
-    modelResult.error = `${modelResult.error} (forsok: ${modelResult.debug.attempts.length})`;
   }
 
   return modelResult;
@@ -1671,8 +1627,11 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
 
     const hasAnySuccess = modelResults.some((item) => item.image || item.text);
     if (!hasAnySuccess) {
-      return res.status(500).json({
-        error: 'Ingen modeller returnerte gyldig innhold. Se detaljer per modell.',
+      const allBlocked = modelResults.every((item) => item.errorCode === 'CONTENT_BLOCKED');
+      return res.status(allBlocked ? 422 : 502).json({
+        error: allBlocked
+          ? 'Forespørselen ble avvist av alle valgte modeller.'
+          : 'Ingen av de valgte modellene leverte et resultat.',
         inputProcessing,
         results: modelResults
       });

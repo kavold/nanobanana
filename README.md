@@ -269,10 +269,10 @@ Alle grenser kan justeres via miljo-variabler i `.env`/Railway.
     - `results[]` med ett resultatobjekt per modell (`model`, `label`, `text`, `image`, `error`)
     - Grok-resultater mottas som base64 (med URL-fallback), lagres lokalt og returneres som lokal bildesti.
     - FLUX.2-resultater polles via BFL sin `polling_url`, lastes ned fra den signerte resultat-URL-en og lagres lokalt under `public/generated/`
-    - Backend prover fallback-forsok per modell hvis forste forsok gir tom respons:
+    - Gemini prøver alternative formater ved tomme svar:
       - uten `aspectRatio`
       - med `1K` fallback-opplosning
-      - med mer tolerant safety-threshold (`BLOCK_ONLY_HIGH`)
+      - en eksplisitt innholdsblokkering avslutter forsøkene for den modellen
 - `GET /health`
   - Returnerer `200` og `{ "status": "ok" }`
 
