@@ -45,7 +45,8 @@ function createVideoStudio({ readEnv, directory = path.join(__dirname, 'data', '
       status, message, createdAt, completedAt } = job;
     return { id, task, model, prompt, duration, aspectRatio, resolution, audio, estimate, reserved,
       status, message, createdAt, completedAt,
-      ...(status === 'completed' ? { videoUrl: `/api/video/jobs/${id}/file` } : {}) };
+      ...(job.owner ? { requestedAspectRatio: job.requestedAspectRatio, dimensions: job.dimensions, actualDuration: job.actualDuration } : {}),
+      ...(status === 'completed' && !job.owner ? { videoUrl: `/api/video/jobs/${id}/file` } : {}) };
   }
   function cleanInputs(job) {
     for (const field of ['imagePath', 'videoPath', 'audioPath']) {
@@ -72,6 +73,12 @@ function createVideoStudio({ readEnv, directory = path.join(__dirname, 'data', '
     const output = path.join(directory, `${job.id}.mp4`);
     fs.writeFileSync(`${output}.tmp`, bytes, { mode: 0o600 });
     fs.renameSync(`${output}.tmp`, output);
+    if (job.owner) {
+      const info = await probeVideo(output, readEnv('FFPROBE_PATH') || 'ffprobe').catch(() => null);
+      const stream = info?.streams?.find(item => item.codec_type === 'video');
+      if (stream) job.dimensions = displaySize(stream);
+      if (info?.format?.duration) job.actualDuration = Number(info.format.duration);
+    }
     job.status = 'completed'; job.completedAt = new Date().toISOString();
     job.message = 'Videoen er klar.';
     cleanInputs(job); save();
@@ -127,9 +134,9 @@ function createVideoStudio({ readEnv, directory = path.join(__dirname, 'data', '
   }
   router.get('/config', (req, res) => res.json(catalogue()));
   router.get('/exchange-rate', async (req, res) => res.json(await getUsdNokRate()));
-  router.get('/jobs', (req, res) => res.json({ jobs: jobs.map(publicJob).reverse(), reservedTodayUsd: spentToday() }));
+  router.get('/jobs', (req, res) => res.json({ jobs: jobs.filter(job => !job.owner).map(publicJob).reverse(), reservedTodayUsd: spentToday() }));
   router.get('/jobs/:id/file', (req, res) => {
-    const job = jobs.find(j => j.id === req.params.id && j.status === 'completed');
+    const job = jobs.find(j => !j.owner && j.id === req.params.id && j.status === 'completed');
     if (!job) return res.status(404).json({ error: 'Videoen finnes ikke.' });
     res.set('Cache-Control', 'private, no-store');
     res.type('video/mp4');
@@ -253,6 +260,70 @@ function createVideoStudio({ readEnv, directory = path.join(__dirname, 'data', '
     for (const file of Object.values(files).flat()) hash.update(fs.readFileSync(file.path));
     return hash.digest('hex');
   }
+  function videoQuote(data) {
+    const { estimate, reserved, duration, aspectRatio, resolution, inputImage, inputVideo, speechTiming } = data;
+    return { estimate, reserved, duration, aspectRatio, resolution, inputImage, inputVideo, speechTiming,
+      currency: 'USD', priceDate: '2026-11-19' };
+  }
+
+  function enqueue(data, files, requestId, owner, ownerLimit = Infinity) {
+    if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)) {
+      throw new Error('Ugyldig forespørsels-ID. Last siden på nytt.');
+    }
+    const print = fingerprint(data, files);
+    const previous = jobs.find(j => j.owner === owner && j.requestId === requestId);
+    if (previous) {
+      if (previous.fingerprint !== print) throw new Error('Forespørsels-ID er allerede brukt med annet innhold.');
+      return { created: false, job: publicJob(previous) };
+    }
+    if (jobs.some(j => ACTIVE.has(j.status))) {
+      throw Object.assign(new Error('En video genereres allerede. Vent til den er ferdig.'), { status: 409 });
+    }
+    if (!readEnv(VIDEO_MODELS.find(m => m.id === data.model).key)) {
+      throw new Error('API-nøkkel mangler for valgt leverandør. Legg den inn på serveren før du genererer.');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const ownerReserved = owner ? jobs.filter(j => j.owner === owner &&
+      (ACTIVE.has(j.status) || j.status === 'attention' || j.createdAt.startsWith(today)))
+      .reduce((sum, j) => sum + j.reserved, 0) : 0;
+    if (data.reserved > perJob || spentToday() + data.reserved > perDay || ownerReserved + data.reserved > ownerLimit) {
+      throw new Error('Videoens kostnadsreservasjon overskrider beløpsgrensen. Velg kortere klipp eller vent til neste dag.');
+    }
+    const job = { ...data, id: owner ? requestId : crypto.randomUUID(), requestId, fingerprint: print,
+      ...(owner ? { owner } : {}), status: 'queued', message: 'Venter på behandling.', createdAt: new Date().toISOString() };
+    jobs.push(job);
+    try { save(); } catch (error) { jobs.pop(); throw error; }
+    tick().catch(() => {});
+    return { created: true, job: publicJob(job) };
+  }
+
+  function ownedVideo(owner, id) {
+    return jobs.find(j => j.owner === owner && j.id === id);
+  }
+
+  async function mcpVideo(body, sources, { owner, id, ownerLimit, maxReserved } = {}) {
+    if (accepting) throw new Error('En forespørsel behandles allerede.');
+    accepting = true;
+    const files = {};
+    let retained = false;
+    try {
+      for (const [kind, file] of Object.entries(sources)) {
+        const copy = { ...file, path: path.join(directory, crypto.randomUUID()) };
+        fs.copyFileSync(file.path, copy.path, fs.constants.COPYFILE_EXCL);
+        files[kind] = [copy];
+      }
+      const data = await prepare(body, files);
+      if (!id) return videoQuote(data);
+      if (data.reserved > maxReserved) throw new Error('Kostnadsanslaget har økt. Hent og bekreft et nytt anslag.');
+      const result = enqueue({ ...data, requestedAspectRatio: body.aspectRatio }, files, id, owner, ownerLimit);
+      retained = result.created;
+      return result.job;
+    } finally {
+      accepting = false;
+      if (!retained) for (const file of Object.values(files).flat()) fs.rmSync(file.path, { force: true });
+    }
+  }
+
   router.post(['/quote', '/jobs'], (req, res) => {
     if (accepting) return res.status(409).json({ error: 'En forespørsel behandles allerede.' });
     accepting = true;
@@ -264,34 +335,28 @@ function createVideoStudio({ readEnv, directory = path.join(__dirname, 'data', '
         // Keep the boolean audio option separate from the uploaded speech file.
         if (files.speech) { files.audio = files.speech; delete files.speech; }
         const data = await prepare(req.body, files);
-        if (req.path === '/quote') return res.json({ estimate: data.estimate, reserved: data.reserved,
-          duration: data.duration, aspectRatio: data.aspectRatio, resolution: data.resolution, inputImage: data.inputImage, inputVideo: data.inputVideo, speechTiming: data.speechTiming,
-          currency: 'USD', priceDate: '2026-11-19' });
-        if (!/^[a-zA-Z0-9-]{16,80}$/.test(req.body.requestId || '')) throw new Error('Ugyldig forespørsels-ID. Last siden på nytt.');
+        if (req.path === '/quote') return res.json(videoQuote(data));
         if (req.body.confirmed !== 'true') throw new Error('Bekreft prisanslaget før generering.');
-        const print = fingerprint(data, files);
-        const previous = jobs.find(j => j.requestId === req.body.requestId);
-        if (previous) {
-          if (previous.fingerprint !== print) throw new Error('Forespørsels-ID er allerede brukt med annet innhold.');
-          return res.status(200).json(publicJob(previous));
-        }
-        if (jobs.some(j => ACTIVE.has(j.status))) return res.status(409).json({ error: 'En video genereres allerede. Vent til den er ferdig.' });
-        if (!readEnv(VIDEO_MODELS.find(m => m.id === data.model).key)) throw new Error('API-nøkkel mangler for valgt leverandør. Legg den inn på serveren før du genererer.');
-        if (data.reserved > perJob || spentToday() + data.reserved > perDay) return res.status(400).json({ error: 'Videoens kostnadsreservasjon overskrider beløpsgrensen. Velg kortere klipp eller vent til neste dag.' });
-        const job = { ...data, id: crypto.randomUUID(), requestId: req.body.requestId, fingerprint: print,
-          status: 'queued', message: 'Venter på behandling.', createdAt: new Date().toISOString() };
-        jobs.push(job); save(); retained = true;
-        res.status(202).json(publicJob(job));
-        tick().catch(() => {});
+        const result = enqueue(data, files, req.body.requestId);
+        retained = result.created;
+        res.status(retained ? 202 : 200).json(result.job);
       } catch (err) {
-        res.status(400).json({ error: error ? 'Opplastingen feilet. Maks 200 MB for video, 50 MB for bilde og 10 MB for lyd.' : (err.message.includes('Input buffer') || err.message.includes('unsupported image') ? 'Ugyldig bildefil.' : err.message) });
+        res.status(err.status || 400).json({ error: error ? 'Opplastingen feilet. Maks 200 MB for video, 50 MB for bilde og 10 MB for lyd.' : (err.message.includes('Input buffer') || err.message.includes('unsupported image') ? 'Ugyldig bildefil.' : err.message) });
       } finally {
         if (!retained) for (const f of Object.values(req.files || {}).flat()) fs.rmSync(f.path, { force: true });
         accepting = false;
       }
     });
   });
-  return { router, close: () => clearInterval(timer), tick, catalogue };
+  return { router, close: () => clearInterval(timer), tick, catalogue, mcpVideo,
+    getMcpJob(owner, id) {
+      const job = ownedVideo(owner, id);
+      return job && publicJob(job);
+    },
+    getMcpFile(owner, id) {
+      if (ownedVideo(owner, id)?.status === 'completed') return path.join(directory, `${id}.mp4`);
+    }
+  };
 }
 
 module.exports = { createVideoStudio };

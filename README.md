@@ -204,6 +204,65 @@ Innlogging via `/login` kreves for alle endepunkter unntatt `/health`.
 - Hvis credentials mangler stopper appen oppstart (fail-closed)
 - `ALLOW_UNAUTHENTICATED=true` kan brukes kun for lokal testing
 
+## Privat MCP for Codex og Claude
+
+MCP kjører på samme server som Image Studio. Hver person får en egen nøkkel,
+som legges inn én gang i klienten og varer til den trekkes tilbake.
+
+1. Kjør `npm run mcp:key -- <person-id>` én gang per person. Bruk samme ID når
+   du roterer en nøkkel, slik at personen beholder sine jobber og filer.
+   Del den personlige nøkkelen direkte med personen, for eksempel i en passordbehandler.
+2. Legg kontoobjektene (med hash) i én JSON-liste i `MCP_ACCOUNTS_JSON` i
+   Railway, eller i lokal `.env`. En tom liste skrur av MCP. Standardgrensene
+   er ti modellkjøringer for bilder og 3 USD i videoreservasjon per person per
+   UTC-døgn. Sett `imagesPerDay` og `videoUsdPerDay` på den enkelte kontoen.
+   Sett en grense til 0 for å sperre den typen generering.
+3. Sett `MCP_PUBLIC_URL` til appens HTTPS-opprinnelse, uten `/mcp`. For lokal
+   testing kan den stå tom. Da bruker lenkene localhost og appens port.
+4. Start appen på nytt etter konfigurasjonsendringer. Fjern kontoobjektet eller
+   bytt hashen og start appen på nytt for å sperre en nøkkel.
+
+Eksempel på oppsett i Codex. Bruk personlig `~/.codex/config.toml` med
+filrettigheter kun for din bruker, eller bruk `env_http_headers` med en
+miljøvariabel som Codex-prosessen har tilgang til. Erstatt begge eksempelverdiene.
+
+```toml
+[mcp_servers.image_studio]
+url = "https://studio.example.com/mcp"
+http_headers = { "x-api-key" = "DIN_PERSONLIGE_NOKKEL" }
+```
+
+I **Claude Code** kan du bruke samme adresse og en header fra egen
+brukerkonfigurasjon. I **Claude Pro/Max** legger du til en Custom Connector,
+velger «No sign in» under Authentication, og legger inn `x-api-key` under
+Request headers. Hver person setter opp sin egen connector.
+
+**ChatGPT Free** på nett kan ikke koble til et privat MCP-endepunkt. Lokal
+Codex i skrivebordsappen eller CLI er inkludert med en gratis ChatGPT-konto
+med planens bruksgrense. Selve bildet eller videoen faktureres fortsatt via
+leverandørnøklene som er konfigurert i Image Studio.
+
+### Generer og hent medier
+
+Be chatten velge en modell fra katalogen, forberede en jobb og vise format,
+eventuelt prisanslag, og vente på bekreftelse. For bilder vises antall
+modellkjøringer. For video vises USD-estimat og reservasjon. Eventuell
+AI-navngivning av bilder er et eget leverandørkall. Bruk samme jobb-ID ved
+nytt forsøk etter tidsavbrudd. Bilde- og videostatus viser målte dimensjoner
+og om sideforholdet stemmer. Eksakte pikselmål kontrolleres for modeller som
+støtter det. En fil-ID kan gjenbrukes som referanse, for eksempel fra bilde til video.
+
+Du kan få en engangslenke til opplasting av referansefiler. Lim fil-ID-en
+siden viser inn i chatten. Opplastingslenken varer i 15 minutter, og
+referansefilen er tilgjengelig for bruk i 24 timer. Nedlastingslenker til
+resultater virker i 10 minutter for alle som har lenken.
+
+MCP-jobber og filer er knyttet til person-ID-en og ligger under `data/`.
+Nettappen og MCP bruker samme globale bildegenereringskvote og videobudsjett.
+Kjør én appinstans. Ved bruk av et eksisterende Railway-volume kan
+`STUDIO_DATA_DIR` peke til lagringsstien. Uten varig disk kan redeploy fjerne
+resultater, jobbstatus og de lokale kostnadstellerne. Last ned det du vil beholde.
+
 ## Misbruksvern
 
 Appen har innebygde grenser for a redusere risiko for dyre API-kall:

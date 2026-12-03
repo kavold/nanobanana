@@ -423,35 +423,6 @@ app.post('/logout', (req, res) => {
   return res.redirect('/login');
 });
 
-app.use((req, res, next) => {
-  if (!authEnabled) {
-    return next();
-  }
-
-  const publicPaths = new Set(['/health', '/login', '/favicon.svg', '/robots.txt']);
-  if (publicPaths.has(req.path)) {
-    return next();
-  }
-
-  if (req.method === 'POST' && req.path === '/login') {
-    return next();
-  }
-
-  if (hasValidAuthCookie(req)) {
-    return next();
-  }
-
-  if (req.path.startsWith('/generate') || req.path.startsWith('/api/video')) {
-    return res.status(401).json({ error: 'Autentisering kreves.' });
-  }
-
-  return res.redirect('/login');
-});
-const videoStudio = require('./video-studio').createVideoStudio({ readEnv });
-app.use('/api/video', videoStudio.router);
-app.locals.videoStudio = videoStudio;
-app.use(express.static('public'));
-
 const upload = multer({
   dest: 'uploads/',
   limits: {
@@ -913,7 +884,7 @@ function saveImageBuffer(imageBuffer, modelId, context) {
     client: genAI,
     descriptionModel: readEnv('IMAGE_DESCRIPTION_MODEL') || DEFAULT_DESCRIPTION_MODEL,
     save: saveExportImage,
-    directory: path.join(__dirname, 'public', 'generated')
+    directory: context.outputDirectory || path.join(__dirname, 'public', 'generated')
   });
 }
 
@@ -1329,7 +1300,7 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
     resolution,
     Boolean(modelConfigMeta.supportsAspectRatio && aspectRatio)
   );
-  for (const attempt of attemptPlan) {
+  for (const attempt of requestContext.outputDirectory ? attemptPlan.slice(0, 1) : attemptPlan) {
     const config = {
       responseModalities: ['TEXT', 'IMAGE'],
       imageConfig: {
@@ -1456,108 +1427,110 @@ function cleanupUploadedFiles(files) {
   });
 }
 
-app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.array('images', 14), async (req, res) => {
+function imageCatalogue() {
+  const keys = { google: 'GOOGLE_API_KEY', openai: 'OPENAI_API_KEY', xai: 'XAI_API_KEY', bfl: 'BFL_API_KEY' };
+  return Object.entries(IMAGE_MODEL_CONFIGS).map(([id, config]) => ({
+    id, ...config, connected: Boolean(readEnv(keys[config.provider])),
+    supportsExactSize: Boolean(config.supportsExactSize || config.provider === 'bfl')
+  }));
+}
+
+function validateImageRequest(body, files, { describeFormats = false } = {}) {
+  const {
+    prompt,
+    aspectRatio = '16:9',
+    resolution = DEFAULT_IMAGE_RESOLUTION,
+    openaiSizeMode = OPENAI_DEFAULT_SIZE_MODE,
+    openaiWidth,
+    openaiHeight,
+    bflSizeMode = BFL_DEFAULT_SIZE_MODE,
+    bflWidth,
+    bflHeight,
+    useGoogleSearch,
+    useIntuvioBrandGuidelines,
+    useIntuvioLogo,
+    intuvioLogo,
+    models
+  } = body;
+
+  if (!prompt) {
+    throw new Error('Prompt is required');
+  }
+
+  const selectedModels = normalizeSelectedModels(models);
+  if (selectedModels.length === 0) {
+    throw new Error(`Ingen gyldige modeller valgt. Tillatte modeller: ${Object.keys(IMAGE_MODEL_CONFIGS).join(', ')}`);
+  }
+
+  const logoFile = useIntuvioLogo === 'true' ? getIntuvioLogoFile(intuvioLogo) : null;
+  if (useIntuvioLogo === 'true' && !logoFile) {
+    throw new Error('Velg en gyldig Intuvio-logo.');
+  }
+  const inputFiles = [...files, ...(logoFile ? [logoFile] : [])];
+  if (inputFiles.length > 14) {
+    throw new Error('Maksimalt 14 referansebilder totalt, inkludert valgt logo.');
+  }
+
+  const limitedModel = selectedModels.find((modelId) => {
+    const maxResolution = IMAGE_MODEL_CONFIGS[modelId].maxResolution;
+    return maxResolution && resolution !== maxResolution;
+  });
+  if (limitedModel) {
+    const modelConfig = IMAGE_MODEL_CONFIGS[limitedModel];
+    throw new Error(`${modelConfig.label} stotter bare ${modelConfig.maxResolution}-opplosning.`);
+  }
+
+  const bflFileValidationError = validateBflInputFiles(inputFiles, selectedModels);
+  if (bflFileValidationError) {
+    throw new Error(bflFileValidationError);
+  }
+
+  const xaiFileValidationError = validateXaiInputFiles(inputFiles, selectedModels);
+  if (xaiFileValidationError) {
+    throw new Error(xaiFileValidationError);
+  }
+
+  const formats = [];
+  for (const model of selectedModels) {
+    const { provider } = IMAGE_MODEL_CONFIGS[model];
+    if (provider === 'openai') {
+      const { size } = resolveOpenAIImageSize({ selectedModels, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight });
+      const [width, height] = size.split('x').map(Number);
+      formats.push({ model, width, height });
+    } else if (provider === 'bfl') {
+      const { width, height } = resolveBflImageSize({ selectedModels, aspectRatio, resolution, bflSizeMode, bflWidth, bflHeight });
+      formats.push({ model, width, height });
+    } else if (describeFormats && provider === 'xai') {
+      formats.push({ model, aspectRatio: resolveXaiAspectRatio(aspectRatio), resolution: resolveXaiResolution(resolution).toUpperCase() });
+    } else if (describeFormats) {
+      formats.push({ model, aspectRatio, resolution });
+    }
+  }
+
+  return { prompt, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight,
+    bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
+    selectedModels, inputFiles, logoFile, formats };
+}
+
+async function generateImages(body, files = [], { outputDirectory } = {}) {
+  let inputProcessing;
   try {
+    let validated;
+    try {
+      validated = validateImageRequest(body, files);
+    } catch (error) {
+      return { status: 400, data: { error: error.message } };
+    }
     const {
-      prompt,
-      aspectRatio = '16:9',
-      resolution = DEFAULT_IMAGE_RESOLUTION,
-      openaiSizeMode = OPENAI_DEFAULT_SIZE_MODE,
-      openaiWidth,
-      openaiHeight,
-      bflSizeMode = BFL_DEFAULT_SIZE_MODE,
-      bflWidth,
-      bflHeight,
-      useGoogleSearch,
-      useIntuvioBrandGuidelines,
-      useIntuvioLogo,
-      intuvioLogo,
-      models
-    } = req.body;
+      prompt, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight,
+      bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
+      selectedModels, inputFiles, logoFile
+    } = validated;
 
-    if (!prompt) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: 'Prompt is required' });
-    }
-
-    const selectedModels = normalizeSelectedModels(models);
-    if (selectedModels.length === 0) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({
-        error: `Ingen gyldige modeller valgt. Tillatte modeller: ${Object.keys(IMAGE_MODEL_CONFIGS).join(', ')}`
-      });
-    }
-
-    const logoFile = useIntuvioLogo === 'true' ? getIntuvioLogoFile(intuvioLogo) : null;
-    if (useIntuvioLogo === 'true' && !logoFile) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: 'Velg en gyldig Intuvio-logo.' });
-    }
-    const inputFiles = [...(req.files || []), ...(logoFile ? [logoFile] : [])];
-    if (inputFiles.length > 14) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: 'Maksimalt 14 referansebilder totalt, inkludert valgt logo.' });
-    }
-
-    const limitedModel = selectedModels.find((modelId) => {
-      const maxResolution = IMAGE_MODEL_CONFIGS[modelId].maxResolution;
-      return maxResolution && resolution !== maxResolution;
-    });
-    if (limitedModel) {
-      cleanupUploadedFiles(req.files);
-      const modelConfig = IMAGE_MODEL_CONFIGS[limitedModel];
-      return res.status(400).json({ error: `${modelConfig.label} stotter bare ${modelConfig.maxResolution}-opplosning.` });
-    }
-
-    const bflFileValidationError = validateBflInputFiles(inputFiles, selectedModels);
-    if (bflFileValidationError) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: bflFileValidationError });
-    }
-
-    const xaiFileValidationError = validateXaiInputFiles(inputFiles, selectedModels);
-    if (xaiFileValidationError) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: xaiFileValidationError });
-    }
-
-    if (selectedModelsIncludeProvider(selectedModels, 'openai')) {
-      try {
-        resolveOpenAIImageSize({
-          selectedModels,
-          aspectRatio,
-          resolution,
-          openaiSizeMode,
-          openaiWidth,
-          openaiHeight
-        });
-      } catch (sizeError) {
-        cleanupUploadedFiles(req.files);
-        return res.status(400).json({ error: sizeError.message });
-      }
-    }
-
-    if (selectedModelsIncludeProvider(selectedModels, 'bfl')) {
-      try {
-        resolveBflImageSize({
-          selectedModels,
-          aspectRatio,
-          resolution,
-          bflSizeMode,
-          bflWidth,
-          bflHeight
-        });
-      } catch (sizeError) {
-        cleanupUploadedFiles(req.files);
-        return res.status(400).json({ error: sizeError.message });
-      }
-    }
-
-    let inputProcessing = null;
     try {
       const hasGemini = selectedModelsIncludeProvider(selectedModels, 'google');
-      const fileCount = Math.max(1, (req.files || []).length);
-      inputProcessing = await normalizeUploadedImages(req.files || [], {
+      const fileCount = Math.max(1, files.length);
+      inputProcessing = await normalizeUploadedImages(files, {
         maxEdge: INPUT_IMAGE_MAX_EDGE,
         maxTotalBytes: hasGemini
           ? GEMINI_INLINE_IMAGE_BUDGET_BYTES - (logoFile ? logoFile.size : 0)
@@ -1565,15 +1538,12 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
         maxFileBytes: BFL_MAX_INPUT_IMAGE_BYTES
       });
     } catch (processingError) {
-      cleanupUploadedFiles(req.files);
-      return res.status(400).json({ error: processingError.message });
+      return { status: 400, data: { error: processingError.message } };
     }
 
     const budgetResult = consumeGenerateBudget(selectedModels.length);
     if (!budgetResult.allowed) {
-      cleanupUploadedFiles(req.files);
-      res.setHeader('Retry-After', String(budgetResult.retryAfterSeconds));
-      return res.status(429).json({ error: budgetResult.error });
+      return { status: 429, retryAfter: budgetResult.retryAfterSeconds, data: { error: budgetResult.error } };
     }
 
     const generationPrompt = buildGenerationPrompt(prompt, useIntuvioBrandGuidelines, logoFile);
@@ -1600,8 +1570,8 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
     const modelPromises = selectedModels.map((selectedModel) => generateWithSelectedImageModel(selectedModel, {
       prompt: generationPrompt,
       originalPrompt: prompt,
-      imageTitle: req.body.imageTitle,
-      imageKeywords: req.body.imageKeywords,
+      imageTitle: body.imageTitle,
+      imageKeywords: body.imageKeywords,
       files: inputFiles,
       selectedModels,
       aspectRatio,
@@ -1613,7 +1583,8 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
       bflWidth,
       bflHeight,
       useGoogleSearch,
-      parts
+      parts,
+      outputDirectory
     }));
     const settledModelResults = await Promise.allSettled(modelPromises);
     const modelResults = settledModelResults.map((settledResult, index) => {
@@ -1623,41 +1594,37 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
       return createUnhandledModelErrorResult(selectedModels[index], settledResult.reason);
     });
 
-    cleanupUploadedFiles(req.files);
-
     const hasAnySuccess = modelResults.some((item) => item.image || item.text);
     if (!hasAnySuccess) {
       const allBlocked = modelResults.every((item) => item.errorCode === 'CONTENT_BLOCKED');
-      return res.status(allBlocked ? 422 : 502).json({
+      return { status: allBlocked ? 422 : 502, data: {
         error: allBlocked
           ? 'Forespørselen ble avvist av alle valgte modeller.'
           : 'Ingen av de valgte modellene leverte et resultat.',
         inputProcessing,
         results: modelResults
-      });
+      } };
     }
 
     if (modelResults.length === 1) {
       const single = modelResults[0];
-      return res.json({
+      return { status: 200, data: {
         text: single.text,
         image: single.image,
         groundingMetadata: single.groundingMetadata,
         inputProcessing,
         results: modelResults
-      });
+      } };
     }
 
-    return res.json({
+    return { status: 200, data: {
       inputProcessing,
       results: modelResults
-    });
+    } };
 
   } catch (error) {
     console.error('Image generation failed:', error?.name || 'Error');
 
-    cleanupUploadedFiles(req.files);
-    
     let errorMessage = 'Failed to generate content';
     
     if (error.message.includes('API_KEY')) {
@@ -1674,8 +1641,55 @@ app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.arr
       errorMessage = 'This type of request is not supported by the model yet.';
     }
     
-    res.status(500).json({ error: errorMessage });
+    return { status: 500, data: { error: errorMessage } };
+  } finally {
+    cleanupUploadedFiles(files);
   }
+}
+
+const studioData = path.resolve(readEnv('STUDIO_DATA_DIR') || path.join(__dirname, 'data'));
+const videoStudio = require('./video-studio').createVideoStudio({ readEnv, directory: path.join(studioData, 'video') });
+const { createStudioMcp } = require('./studio-mcp');
+const studioMcp = createStudioMcp({
+  readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue,
+  directory: path.join(studioData, 'mcp')
+});
+app.use('/mcp', studioMcp.router);
+
+app.use((req, res, next) => {
+  if (!authEnabled) {
+    return next();
+  }
+
+  const publicPaths = new Set(['/health', '/login', '/favicon.svg', '/robots.txt']);
+  if (publicPaths.has(req.path)) {
+    return next();
+  }
+
+  if (req.method === 'POST' && req.path === '/login') {
+    return next();
+  }
+
+  if (hasValidAuthCookie(req)) {
+    return next();
+  }
+
+  if (req.path.startsWith('/generate') || req.path.startsWith('/api/video')) {
+    return res.status(401).json({ error: 'Autentisering kreves.' });
+  }
+
+  return res.redirect('/login');
+});
+app.use('/api/video', videoStudio.router);
+app.locals.videoStudio = videoStudio;
+app.locals.studioMcp = studioMcp;
+
+app.use(express.static('public'));
+
+app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.array('images', 14), async (req, res) => {
+  const result = await generateImages(req.body, req.files);
+  if (result.retryAfter) res.setHeader('Retry-After', String(result.retryAfter));
+  res.status(result.status).json(result.data);
 });
 
 app.get('/', (req, res) => {

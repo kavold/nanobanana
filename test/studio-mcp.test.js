@@ -1,0 +1,168 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createHash, randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const express = require('express');
+const http = require('node:http');
+const sharp = require('sharp');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+const { createVideoStudio } = require('../video-studio');
+const { createStudioMcp } = require('../studio-mcp');
+
+const alice = randomBytes(32).toString('hex');
+const bob = randomBytes(32).toString('hex');
+const accounts = JSON.stringify([
+  { id: 'alice', key: alice, imagesPerDay: 1 },
+  { id: 'bob', key: bob, videoUsdPerDay: 0 }
+].map(({ key, ...account }) => ({ ...account, sha256: createHash('sha256').update(key).digest('hex') })));
+
+async function listen(t, handler) {
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+function temporaryDirectory(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-studio-mcp-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function connect(t, base, headers) {
+  const client = new Client({ name: 'studio-test', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers } });
+  await client.connect(transport);
+  t.after(() => client.close());
+  return async (name, args = {}) => client.callTool({ name: `studio_${name}`, arguments: args });
+}
+
+async function waitForCompletion(call, id) {
+  for (let i = 0; i < 80; i++) {
+    const { structuredContent: job } = await call('status', { id });
+    if (job?.status === 'completed') return job;
+    assert.ok(!['attention', 'failed'].includes(job?.status), JSON.stringify(job));
+    await sleep(25);
+  }
+  assert.fail('Job did not complete');
+}
+
+test('real image route runs through authenticated MCP with isolated files, quotes and retries', async t => {
+  const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: 'purple' } }).png().toBuffer();
+  let paidCalls = 0;
+  const upstream = await listen(t, async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/images/edits') {
+      paidCalls++;
+      assert.match(body, /Intuvio Brand Guidelines/);
+      assert.match(body, /1024x1024/);
+      return res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+    }
+    assert.match(req.url, /:generateContent/);
+    res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+      title: 'Lilla kvadrat', description: 'Et lilla kvadrat.', keywords: ['lilla']
+    }) }] } }] }));
+  });
+
+  Object.assign(process.env, {
+    BASIC_AUTH_USERNAME: 'studio', BASIC_AUTH_PASSWORD: 'example',
+    STUDIO_DATA_DIR: temporaryDirectory(t), MCP_ACCOUNTS_JSON: accounts, MCP_PUBLIC_URL: '',
+    GOOGLE_API_KEY: 'mock', OPENAI_API_KEY: 'mock',
+    OPENAI_API_BASE_URL: upstream, GOOGLE_API_BASE_URL: upstream
+  });
+  const app = require('../server');
+  t.after(() => { app.locals.videoStudio.close(); app.locals.studioMcp.close(); });
+  const base = await listen(t, app);
+  assert.equal((await fetch(`${base}/mcp`)).status, 401);
+  assert.equal((await fetch(`${base}/mcp`, { headers: { 'x-api-key': 'wrong' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/video/jobs`, { headers: { 'x-api-key': alice } })).status, 401);
+
+  const call = await connect(t, base, { 'x-api-key': alice });
+  const other = await connect(t, base, { Authorization: `Bearer ${bob}` });
+  assert.ok((await call('catalogue', { kind: 'image' })).structuredContent.image.models.some(model => model.connected));
+  const upload = (await call('upload_link', { kind: 'image' })).structuredContent;
+  const uploadPath = new URL(upload.url).pathname;
+  const form = new FormData();
+  form.set('file', new Blob([png], { type: 'image/png' }), 'reference.png');
+  const uploaded = await fetch(base + uploadPath, { method: 'POST', body: form, headers: { Origin: base } });
+  assert.equal(uploaded.status, 200);
+  const assetId = (await uploaded.text()).match(/<code>([^<]+)<\/code>/)[1];
+  assert.equal((await fetch(base + uploadPath)).status, 404);
+
+  const options = {
+    prompt: 'Et lilla kvadrat', aspectRatio: '1:1', models: ['gpt-image-2.5-sunburst'],
+    exact: { width: 1024, height: 1024 }, brandGuidelines: true, imageAssetIds: [assetId]
+  };
+  assert.equal((await other('prepare_image', options)).isError, true);
+  const { id } = (await call('prepare_image', options)).structuredContent;
+  assert.equal(paidCalls, 0);
+  assert.equal((await other('start', { id, confirmed: true })).isError, true);
+  assert.equal((await call('start', { id, confirmed: false })).isError, true);
+  const starts = await Promise.all([call('start', { id, confirmed: true }), call('start', { id, confirmed: true })]);
+  assert.ok(starts.every(result => result.structuredContent.id === id));
+  const finished = await waitForCompletion(call, id);
+  assert.equal(paidCalls, 1);
+  const [result] = finished.results;
+  assert.equal(result.formatMatches, true);
+  assert.equal(result.width, 1024);
+  assert.equal(result.filename, undefined);
+  assert.equal((await other('status', { id })).isError, true);
+  assert.equal((await other('download_link', { assetId: result.assetId })).isError, true);
+  const { url } = (await call('download_link', { assetId: result.assetId })).structuredContent;
+  const download = await fetch(base + new URL(url).pathname);
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-type'), /image\/png/);
+  assert.equal((await sharp(Buffer.from(await download.arrayBuffer())).metadata()).height, 1024);
+  const second = (await call('prepare_image', options)).structuredContent;
+  assert.equal((await call('start', { id: second.id, confirmed: true })).isError, true);
+  assert.equal(paidCalls, 1);
+});
+
+test('video MCP uses the existing quote, shared ledger, private results and per-person budget', async t => {
+  const directory = temporaryDirectory(t);
+  const readEnv = key => ({ MCP_ACCOUNTS_JSON: accounts, XAI_API_KEY: 'fake' })[key] || '';
+  let calls = 0;
+  const videoStudio = createVideoStudio({ readEnv, directory: path.join(directory, 'video'), providers: {
+    submit: async () => {
+      calls++;
+      return { bytes: fs.readFileSync(path.join(__dirname, 'fixtures', 'video.mp4')) };
+    }
+  } });
+  const mcp = createStudioMcp({ readEnv, videoStudio, directory: path.join(directory, 'mcp') });
+  t.after(() => { mcp.close(); videoStudio.close(); });
+  const app = express();
+  app.use(express.json());
+  app.use('/mcp', mcp.router);
+  app.use('/api/video', videoStudio.router);
+  const base = await listen(t, app);
+  const call = await connect(t, base, { 'x-api-key': alice });
+  const other = await connect(t, base, { 'x-api-key': bob });
+  const options = { task: 'text', model: 'grok-imagine-video-1.5-lite', prompt: 'Soloppgang', duration: 5,
+    aspectRatio: '9:16', audio: true };
+  const quote = (await call('prepare_video', options)).structuredContent;
+  assert.ok(quote.reserved > quote.estimate);
+  assert.equal(quote.requestedAspectRatio, '9:16');
+  assert.equal(calls, 0);
+  const tooExpensive = (await other('prepare_video', options)).structuredContent;
+  assert.equal((await other('start', { id: tooExpensive.id, confirmed: true })).isError, true);
+  assert.equal((await call('start', { id: quote.id, confirmed: true })).structuredContent.id, quote.id);
+  const job = await waitForCompletion(call, quote.id);
+  assert.equal(job.assetId, quote.id);
+  assert.ok(job.dimensions.width > 0);
+  assert.equal(job.requestedAspectRatio, '9:16');
+  await call('start', { id: quote.id, confirmed: true });
+  assert.equal(calls, 1);
+  assert.deepEqual((await (await fetch(`${base}/api/video/jobs`)).json()).jobs, []);
+  assert.equal((await fetch(`${base}/api/video/jobs/${job.id}/file`)).status, 404);
+  const { url } = (await call('download_link', { assetId: job.assetId })).structuredContent;
+  const download = await fetch(base + new URL(url).pathname, { headers: { Range: 'bytes=0-31' } });
+  assert.equal(download.status, 206);
+  assert.equal((await download.arrayBuffer()).byteLength, 32);
+});
