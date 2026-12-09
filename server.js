@@ -10,6 +10,7 @@ const dotenv = require('dotenv');
 const { normalizeUploadedImages } = require('./image-processing');
 const { saveExportImage } = require('./image-export');
 const { prepareImageExport, DEFAULT_DESCRIPTION_MODEL } = require('./image-description');
+const { suggestImageModels } = require('./image-model-advice');
 const {
   XAI_MAX_INPUT_IMAGES,
   requestXaiImage,
@@ -151,6 +152,13 @@ function createRateLimiter({ windowMs, max, keyFn, onLimit }) {
     return next();
   };
 }
+
+const imageAdviceRateLimiter = createRateLimiter({
+  windowMs: GENERATE_WINDOW_MS,
+  max: GENERATE_MAX_REQUESTS_PER_IP,
+  keyFn: getClientIp,
+  onLimit: (_req, res) => res.status(429).json({ error: 'For mange modellanalyser på kort tid. Prøv igjen om litt.' })
+});
 
 const loginRateLimiter = createRateLimiter({
   windowMs: LOGIN_WINDOW_MS,
@@ -1834,7 +1842,7 @@ app.use((req, res, next) => {
     return next();
   }
 
-  if (req.path.startsWith('/generate') || req.path.startsWith('/api/video')) {
+  if (req.path.startsWith('/generate') || req.path.startsWith('/api/video') || req.path === '/api/image/model-advice') {
     return res.status(401).json({ error: 'Autentisering kreves.' });
   }
 
@@ -1851,6 +1859,28 @@ app.get('/generated-svg/:filename', (req, res) => {
   return res.download(path.join(webSvgDirectory, filename), 'nano-banana-3.svg');
 });
 app.use(express.static('public'));
+
+app.post('/api/image/model-advice', imageAdviceRateLimiter, async (req, res) => {
+  const { aspectRatio = '16:9', resolution = '1K', outputFormat = 'standard', referenceCount = 0 } = req.body;
+  const prompt = typeof req.body.prompt === 'string' ? req.body.prompt.trim() : '';
+  const banana = IMAGE_MODEL_CONFIGS[NANO_BANANA_3];
+  if (!prompt || prompt.length > 12000) return res.status(400).json({ error: 'Skriv en prompt på mellom 1 og 12 000 tegn.' });
+  if (!banana.resolutions.includes(resolution) || !banana.outputFormats.includes(outputFormat)
+      || typeof aspectRatio !== 'string' || !/^[1-9]\d?:[1-9]\d?$/.test(aspectRatio)
+      || !Number.isInteger(referenceCount) || referenceCount < 0 || referenceCount > 14) {
+    return res.status(400).json({ error: 'Sjekk oppløsning, format og antall referansebilder.' });
+  }
+  try {
+    const advice = await suggestImageModels({
+      client: genAI, model: DEFAULT_DESCRIPTION_MODEL, catalogue: imageCatalogue(),
+      prompt, aspectRatio, resolution, outputFormat, referenceCount
+    });
+    return res.json(advice);
+  } catch (error) {
+    console.error(`Image model advice failed (${error?.name || 'Error'})`);
+    return res.status(502).json({ error: 'Flash-Lite kunne ikke gi et modellforslag akkurat nå. Prøv igjen.' });
+  }
+});
 
 app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.array('images', 14), async (req, res) => {
   const result = await generateImages(req.body, req.files);

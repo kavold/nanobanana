@@ -19,6 +19,7 @@ function close(server) {
 test('image generation uses selected model capabilities and reports provider failures', async (t) => {
   const upstreamRequests = [];
   const descriptionRequests = [];
+  const adviceRequests = [];
   let geminiFailure;
   let openaiBlocked = false;
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text y="12">Editable</text></svg>';
@@ -32,6 +33,20 @@ test('image generation uses selected model capabilities and reports provider fai
       body: requestBody && (req.headers['content-type'] || '').includes('application/json') ? JSON.parse(requestBody) : requestBody
     };
     if (req.url.includes('/gemini-3.1-flash-lite:generateContent')) {
+      if (recordedRequest.body.generationConfig.responseJsonSchema.properties.suggestions) {
+        const brief = JSON.parse(recordedRequest.body.contents[0].parts[0].text);
+        adviceRequests.push(brief);
+        const suggestions = brief.outputFormat === 'layered-svg'
+          ? [{ model: 'gemini-nano-banana-3', reason: 'Modellen støtter lagdelt SVG. Den passer til logoen.', settings: { thinkingLevel: 'high' } }]
+          : [
+              { model: 'gpt-image-2.6-sunburst', reason: 'Sunburst passer til tydelig typografi. Høy kvalitet gir mer detalj.', settings: { quality: 'high', complexity: 'medium', missingKey: 'ignored' } },
+              { model: 'flux-3.1-image-fast', reason: 'Fast gir et raskt alternativ. Sammenlign bokstavformer og ventetid.', settings: {} }
+            ];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+          resolution: brief.resolution, outputFormat: brief.outputFormat, suggestions
+        }) }] } }] }));
+      }
       descriptionRequests.push(recordedRequest);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({
@@ -363,4 +378,27 @@ test('image generation uses selected model capabilities and reports provider fai
       }
     }
   }
+
+  const adviceInput = { prompt: 'Lag en plakat med lesbar tekst.', aspectRatio: '1:1', resolution: '1K', referenceCount: 2 };
+  const askAdvice = (fields, authenticated = true) => fetch(`${base}/api/image/model-advice`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(authenticated && { Cookie: cookie }) },
+    body: JSON.stringify({ ...adviceInput, ...fields })
+  });
+  const beforeAdvice = upstreamRequests.length;
+  assert.equal((await askAdvice({}, false)).status, 401);
+  const adviceResponse = await askAdvice({});
+  assert.equal(adviceResponse.status, 200);
+  const advice = await adviceResponse.json();
+  assert.deepEqual(advice.suggestions.map(item => item.model), [sunburst, fast]);
+  assert.deepEqual(advice.suggestions[0].settings, { quality: 'high', complexity: 'medium' });
+  assert.equal(adviceRequests[0].referenceCount, 2);
+  assert.ok(adviceRequests[0].models.every(item => !legacyGemini.includes(item.id)));
+
+  const svgAdviceResponse = await askAdvice({ outputFormat: 'layered-svg' });
+  const svgAdvice = await svgAdviceResponse.json();
+  assert.equal(svgAdviceResponse.status, 200);
+  assert.deepEqual(adviceRequests[1].models.map(item => item.id), [banana]);
+  assert.deepEqual(svgAdvice.suggestions.map(item => item.model), [banana]);
+  assert.equal(svgAdvice.outputFormat, 'layered-svg');
+  assert.equal(upstreamRequests.length, beforeAdvice, 'Advice only calls the text model');
 });

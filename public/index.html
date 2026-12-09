@@ -242,6 +242,18 @@
             background: #d1fae5;
             box-shadow: 0 5px 12px rgba(15, 118, 110, 0.14);
         }
+        .model-advice {
+            margin: 10px 0 0;
+        }
+        .model-advice-card {
+            margin-top: 8px;
+            padding: 12px;
+            border: 1px solid #d7dee9;
+            border-radius: 8px;
+        }
+        .model-advice-card p {
+            margin: 6px 0 0;
+        }
         .prompt-preset-status {
             display: none;
             margin-top: 7px;
@@ -585,6 +597,12 @@
                 </div>
                 <textarea id="prompt" placeholder="Beskriv bildet du vil generere..." required></textarea>
                 <small id="promptPresetStatus" class="prompt-preset-status" aria-live="polite">Restaureringsprompten er lagt inn med 3:2 og 4K. Tilpass den gjerne før du genererer.</small>
+                <div class="model-advice">
+                    <button type="button" id="suggestImageModels" class="prompt-preset-button">Foreslå modell</button>
+                    <p id="imageAdviceStatus" role="status" hidden></p>
+                    <div id="imageAdviceResults"></div>
+                    <button type="button" id="applyImageAdvice" class="prompt-preset-button model-advice" hidden>Legg til begge</button>
+                </div>
             </div>
 
             <div class="form-group">
@@ -611,7 +629,7 @@
                     <input type="checkbox" id="useIntuvioLogo">
                     <label for="useIntuvioLogo">Bruk Intuvio-logo som referanse</label>
                 </div>
-                <small class="checkbox-description">Velg én av fire originale logofiler. Den sendes som referansebilde og teller med i bildegrensen. Når valget er av, instrueres modellen om å utelate logo.</small>
+                <small class="checkbox-description">Velg én av fire originale Intuvio-logoer. Den sendes som referansebilde og teller med i bildegrensen.</small>
                 <fieldset id="intuvioLogoOptions" class="logo-options" disabled style="display: none;">
                     <legend>Velg logo</legend>
                     <div class="logo-options-grid">
@@ -1237,6 +1255,109 @@
         document.getElementById('bflSizeMode').addEventListener('change', updateSizeControls);
         document.getElementById('useIntuvioLogo').addEventListener('change', updateLogoControls);
         updateLogoControls();
+
+        const suggestImageModelsButton = document.getElementById('suggestImageModels');
+        const applyImageAdviceButton = document.getElementById('applyImageAdvice');
+        const imageAdviceStatus = document.getElementById('imageAdviceStatus');
+        const imageAdviceResults = document.getElementById('imageAdviceResults');
+        let imageAdvice;
+        let adviceSnapshot;
+
+        function getImageAdviceInputs() {
+            const format = document.getElementById('bananaOutputFormat');
+            return {
+                prompt: document.getElementById('prompt').value.trim(),
+                aspectRatio: document.getElementById('aspectRatio').value,
+                resolution: document.getElementById('resolution').value,
+                outputFormat: format.disabled ? 'standard' : format.value,
+                referenceCount: selectedFiles.length + Number(document.getElementById('useIntuvioLogo').checked)
+            };
+        }
+
+        function showImageAdviceStatus(message) {
+            imageAdviceStatus.textContent = message;
+            imageAdviceStatus.hidden = !message;
+        }
+
+        suggestImageModelsButton.addEventListener('click', async () => {
+            const inputs = getImageAdviceInputs();
+            if (!inputs.prompt) {
+                showImageAdviceStatus('Skriv en prompt først.');
+                document.getElementById('prompt').focus();
+                return;
+            }
+            adviceSnapshot = JSON.stringify(inputs);
+            imageAdvice = null;
+            imageAdviceResults.replaceChildren();
+            applyImageAdviceButton.hidden = true;
+            suggestImageModelsButton.disabled = true;
+            showImageAdviceStatus('Flash-Lite vurderer prompten …');
+            try {
+                const response = await fetch('/api/image/model-advice', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: adviceSnapshot
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'Kunne ikke hente modellforslag.');
+                if (adviceSnapshot !== JSON.stringify(getImageAdviceInputs())) {
+                    showImageAdviceStatus('Prompten eller innstillingene er endret. Be om et nytt forslag.');
+                    return;
+                }
+                if (!data.suggestions.length) {
+                    showImageAdviceStatus('Ingen tilkoblede modeller passer til valgt format og antall referansebilder.');
+                    return;
+                }
+                imageAdvice = data;
+                showImageAdviceStatus(data.suggestions.length === 1 ? 'Ett modellforslag passer til kravene.' : 'Modellforslag fra Flash-Lite');
+                for (const [index, suggestion] of data.suggestions.entries()) {
+                    const card = document.createElement('div');
+                    card.className = 'model-advice-card';
+                    const title = document.createElement('strong');
+                    title.textContent = index === 0 ? `Anbefalt · ${suggestion.label}` : `Alternativ · ${suggestion.label}`;
+                    const settings = document.createElement('p');
+                    const settingNames = Object.entries(suggestion.settings).map(([key, value]) => `${IMAGE_SETTING_LABELS[key]} ${IMAGE_SETTING_VALUES[value] || value}`);
+                    const specialFormats = { 'transparent-png': 'Gjennomsiktig PNG', 'layered-svg': 'Redigerbar SVG' };
+                    settings.textContent = [data.resolution, specialFormats[data.outputFormat], ...settingNames].filter(Boolean).join(' · ');
+                    const reason = document.createElement('p');
+                    reason.textContent = suggestion.reason;
+                    card.append(title, settings, reason);
+                    imageAdviceResults.append(card);
+                }
+                applyImageAdviceButton.textContent = data.suggestions.length > 1 ? 'Legg til begge' : 'Velg anbefalt modell';
+                applyImageAdviceButton.hidden = false;
+            } catch (error) {
+                showImageAdviceStatus(error.message || 'Kunne ikke hente modellforslag.');
+            } finally {
+                suggestImageModelsButton.disabled = false;
+            }
+        });
+
+        applyImageAdviceButton.addEventListener('click', () => {
+            if (!imageAdvice || adviceSnapshot !== JSON.stringify(getImageAdviceInputs())) {
+                applyImageAdviceButton.hidden = true;
+                showImageAdviceStatus('Prompten eller innstillingene er endret. Be om et nytt forslag.');
+                return;
+            }
+            const byModel = new Map(imageAdvice.suggestions.map(suggestion => [suggestion.model, suggestion]));
+            const onlyRecommended = byModel.size === 1;
+            document.querySelectorAll('input[name="models"]').forEach(input => {
+                const suggestion = byModel.get(input.value);
+                if (!suggestion && !onlyRecommended) return;
+                input.checked = Boolean(suggestion);
+                if (!suggestion) return;
+                const group = document.querySelector(`#imageModelSettings fieldset[data-model="${input.value}"]`);
+                for (const select of group?.querySelectorAll('select') || []) {
+                    select.value = suggestion.settings[select.name] ?? select.options[0].value;
+                }
+            });
+            document.getElementById('openaiSizeMode').value = 'aspect';
+            document.getElementById('bflSizeMode').value = 'aspect';
+            document.getElementById('resolution').value = imageAdvice.resolution;
+            document.getElementById('bananaOutputFormat').value = imageAdvice.outputFormat;
+            updateSizeControls();
+            updateImageCounter();
+            adviceSnapshot = JSON.stringify(getImageAdviceInputs());
+            showImageAdviceStatus(onlyRecommended ? 'Anbefalt modell er valgt.' : 'Begge modeller er lagt til i sammenligningen.');
+        });
 
         document.getElementById('generateForm').addEventListener('submit', async function(e) {
             e.preventDefault();

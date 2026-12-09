@@ -27,6 +27,7 @@ Node.js/Express-app for bildegenerering og bilderedigering med Gemini, GPT Image
   - `flux-3.1-image-fast` og `flux-3.1-image-quality`
 - Side-ved-side sammenligning ved a velge flere modeller samtidig
 - Velg bildekvalitet, planlegging eller resonnering per modell der de støttes.
+- **Foreslå modell** lar Gemini 3.1 Flash-Lite vurdere prompten og foreslå modeller og innstillinger. Du kan legge til forslagene i sammenligningen før du starter den.
 - Nedlasting av genererte bilder fra webgrensesnittet
 
 ## Oppsett lokalt
