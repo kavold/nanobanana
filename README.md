@@ -16,6 +16,7 @@ Node.js/Express-app for bildegenerering og bilderedigering med Gemini, GPT Image
 - Valg av aspektforhold og opplosning
 - Eksakt pixelstorrelse for GPT Image-modeller nar en av dem brukes alene
 - Modellvalg per request:
+  - `gemini-nano-banana-3`
   - `gemini-3.1-flash-image`
   - `gemini-3.1-flash-lite-image` (kun 1K)
   - `gemini-3-pro-image`
@@ -252,6 +253,11 @@ nytt forsøk etter tidsavbrudd. Bilde- og videostatus viser målte dimensjoner
 og om sideforholdet stemmer. Eksakte pikselmål kontrolleres for modeller som
 støtter det. En fil-ID kan gjenbrukes som referanse, for eksempel fra bilde til video.
 
+Velg Nano Banana 3 alene for 8K, PNG med alfakanal eller redigerbar SVG med PNG-forhåndsvisning.
+I MCP brukes `resolution: "8K"` eller `outputFormat: "transparent-png"` / `"layered-svg"`.
+For SVG leveres `svgAssetId` i tillegg til PNG-ens `assetId`. Begge kan lastes ned med
+`studio_download_link`. SVG kan faktureres per generert rasterlag.
+
 Du kan få en engangslenke til opplasting av referansefiler. Lim fil-ID-en
 siden viser inn i chatten. Opplastingslenken varer i 15 minutter, og
 referansefilen er tilgjengelig for bruk i 24 timer. Nedlastingslenker til
@@ -316,6 +322,7 @@ Alle grenser kan justeres via miljo-variabler i `.env`/Railway.
       - Min kant: `64px`
       - Totalt antall pixler ma vaere maks `4194304`
     - `models` (valgfritt, kan sendes flere ganger for sammenligning)
+      - `gemini-nano-banana-3`
       - `gemini-3.1-flash-image`
       - `gemini-3.1-flash-lite-image`
       - `gemini-3-pro-image`

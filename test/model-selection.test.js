@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const sharp = require('sharp');
@@ -20,6 +21,8 @@ test('image generation uses selected model capabilities and reports provider fai
   const descriptionRequests = [];
   let geminiFailure;
   let openaiBlocked = false;
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text y="12">Editable</text></svg>';
+  const alphaPng = (await sharp({ create: { width: 16, height: 16, channels: 4, background: '#ff000080' } }).png().toBuffer()).toString('base64');
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -39,6 +42,16 @@ test('image generation uses selected model capabilities and reports provider fai
       return;
     }
     upstreamRequests.push(recordedRequest);
+    if (req.url === '/v1beta/interactions') {
+      assert.equal(req.headers['api-revision'], '2026-05-20');
+      const content = [{ type: 'image', mime_type: 'image/png', data: alphaPng }];
+      if (recordedRequest.body.generation_config?.image_config?.task === 'svg_layering') {
+        content.push({ type: 'image', mime_type: 'image/svg+xml', data: Buffer.from(svg).toString('base64') });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ steps: [{ type: 'model_output', content }] }));
+      return;
+    }
     if (geminiFailure && req.url.includes(':generateContent')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(geminiFailure));
@@ -78,6 +91,8 @@ test('image generation uses selected model capabilities and reports provider fai
   process.env.XAI_API_BASE_URL = `http://127.0.0.1:${upstream.address().port}`;
   process.env.BFL_API_KEY = 'test-key';
   process.env.BFL_API_BASE_URL = `http://127.0.0.1:${upstream.address().port}`;
+  process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'image-studio-exports-'));
+  t.after(() => fs.rmSync(process.env.STUDIO_DATA_DIR, { recursive: true, force: true }));
   const app = require('../server');
   const server = http.createServer(app);
   await listen(server);
@@ -252,4 +267,33 @@ test('image generation uses selected model capabilities and reports provider fai
   assert.ok(upstreamRequests.filter((request) => request.path.includes(':generateContent')).every((request) =>
     !request.body.safetySettings && !request.body.generationConfig?.safetySettings
   ));
+
+  const banana = 'gemini-nano-banana-3';
+  const beforeMixed8K = upstreamRequests.length;
+  const mixed8K = await generate({ models: [banana, 'gpt-image-2.5-sunburst'], resolution: '8K' });
+  assert.equal(mixed8K.response.status, 400);
+  assert.equal(upstreamRequests.length, beforeMixed8K);
+
+  const transparent = await generate({ models: banana, outputFormat: 'transparent-png' }, true);
+  assert.equal(transparent.response.status, 200);
+  const alphaRequest = upstreamRequests.at(-1).body;
+  assert.equal(alphaRequest.model, banana);
+  assert.equal(alphaRequest.input[1].type, 'image');
+  assert.equal(alphaRequest.response_format.background, 'transparent');
+  const png = await fetch(`${base}${transparent.data.image}`, { headers: { Cookie: cookie } });
+  assert.equal((await sharp(Buffer.from(await png.arrayBuffer())).metadata()).hasAlpha, true);
+
+  const large = await generate({ models: banana, resolution: '8K' });
+  assert.equal(large.response.status, 200);
+  assert.equal(upstreamRequests.at(-1).body.response_format.image_size, '8K');
+
+  const layered = await generate({ models: banana, outputFormat: 'layered-svg' });
+  assert.equal(layered.response.status, 200);
+  assert.equal(upstreamRequests.at(-1).body.generation_config.image_config.task, 'svg_layering');
+  const svgUrl = `${base}${layered.data.results[0].svg}`;
+  const deniedSvg = await fetch(svgUrl, { redirect: 'manual' });
+  assert.equal(deniedSvg.status, 401);
+  const download = await fetch(svgUrl, { headers: { Cookie: cookie } });
+  assert.match(download.headers.get('content-disposition'), /^attachment/);
+  assert.equal(await download.text(), svg);
 });

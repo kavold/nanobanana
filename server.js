@@ -3,6 +3,8 @@ const multer = require('multer');
 const { GoogleGenAI } = require('@google/genai');
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
+const sharp = require('sharp');
 const { createAuthSessions, constantTimeEqual } = require('./auth-sessions');
 const dotenv = require('dotenv');
 const { normalizeUploadedImages } = require('./image-processing');
@@ -452,7 +454,16 @@ const BFL_API_BASE_URL = readEnv('BFL_API_BASE_URL') || 'https://api.bfl.ai/v1';
 const BFL_POLL_INTERVAL_MS = readEnvNumber('BFL_POLL_INTERVAL_MS', 750);
 const BFL_POLL_TIMEOUT_MS = readEnvNumber('BFL_POLL_TIMEOUT_SECONDS', 120) * 1000;
 
+const NANO_BANANA_3 = 'gemini-nano-banana-3';
 const IMAGE_MODEL_CONFIGS = {
+  [NANO_BANANA_3]: {
+    label: 'Nano Banana 3',
+    provider: 'google',
+    supportsAspectRatio: true,
+    supportsGoogleSearch: false,
+    resolutions: ['1K', '2K', '4K', '8K'],
+    outputFormats: ['standard', 'transparent-png', 'layered-svg']
+  },
   'gemini-3.1-flash-image': {
     label: 'Gemini 3.1 Flash Image',
     provider: 'google',
@@ -1389,8 +1400,63 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
   return modelResult;
 }
 
+async function generateWithNanoBananaExport(modelId, modelConfig, context) {
+  const { parts, aspectRatio, resolution, outputFormat } = context;
+  const result = createImageModelResult(modelId, modelConfig);
+  const layered = outputFormat === 'layered-svg';
+  const transparent = outputFormat === 'transparent-png';
+  const responseFormat = { type: 'image', aspect_ratio: aspectRatio, image_size: resolution };
+  if (transparent) Object.assign(responseFormat, { background: 'transparent', mime_type: 'image/png' });
+
+  const response = await fetch(new URL('/v1beta/interactions', GOOGLE_API_BASE_URL || 'https://generativelanguage.googleapis.com'), {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': readEnv('GOOGLE_API_KEY'),
+      'content-type': 'application/json',
+      'Api-Revision': '2026-05-20'
+    },
+    body: JSON.stringify({
+      model: modelId,
+      input: parts.map(part => typeof part === 'string'
+        ? { type: 'text', text: part }
+        : { type: 'image', mime_type: part.inlineData.mimeType, data: part.inlineData.data }),
+      response_modalities: ['text', 'image'],
+      response_format: responseFormat,
+      ...(layered && { generation_config: { image_config: { task: 'svg_layering' } } }),
+      store: false
+    }),
+    signal: AbortSignal.timeout(300_000)
+  });
+  const interaction = await response.json();
+  if (!response.ok) throw new Error(interaction.error?.message || `Gemini API svarte med HTTP ${response.status}.`);
+
+  const images = (interaction.steps || []).filter(step => step.type === 'model_output')
+    .flatMap(step => step.content || []).filter(item => item.type === 'image' && item.data);
+  const rasterTypes = layered || transparent ? ['image/png'] : ['image/png', 'image/jpeg', 'image/webp'];
+  const raster = images.find(item => rasterTypes.includes(item.mime_type));
+  const svg = images.find(item => item.mime_type === 'image/svg+xml');
+  if (!raster || (layered && !svg)) {
+    throw new Error(layered ? 'Gemini returnerte ikke både en SVG og en forhåndsvisning.' : 'Gemini returnerte ikke et bilde.');
+  }
+  const buffer = Buffer.from(raster.data, 'base64');
+  const { width, height, format, hasAlpha } = await sharp(buffer).metadata();
+  if (transparent && (format !== 'png' || !hasAlpha)) throw new Error('Gemini returnerte ikke en PNG med alfakanal.');
+  Object.assign(result, await saveImageBuffer(buffer, modelId, context), { width, height });
+  if (layered) {
+    const directory = context.outputDirectory || webSvgDirectory;
+    const filename = `${randomUUID()}.svg`;
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+    await fs.promises.writeFile(path.join(directory, filename), Buffer.from(svg.data, 'base64'), { mode: 0o600 });
+    result.svg = `/generated-svg/${filename}`;
+  }
+  return result;
+}
+
 async function generateWithSelectedImageModel(modelId, requestContext) {
   const modelConfigMeta = IMAGE_MODEL_CONFIGS[modelId];
+  if (modelId === NANO_BANANA_3 && (requestContext.outputFormat !== 'standard' || requestContext.resolution === '8K')) {
+    return generateWithNanoBananaExport(modelId, modelConfigMeta, requestContext);
+  }
   if (modelConfigMeta.provider === 'openai') {
     return generateWithOpenAIImageModel(modelId, modelConfigMeta, requestContext);
   }
@@ -1440,6 +1506,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
     prompt,
     aspectRatio = '16:9',
     resolution = DEFAULT_IMAGE_RESOLUTION,
+    outputFormat = 'standard',
     openaiSizeMode = OPENAI_DEFAULT_SIZE_MODE,
     openaiWidth,
     openaiHeight,
@@ -1460,6 +1527,14 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
   const selectedModels = normalizeSelectedModels(models);
   if (selectedModels.length === 0) {
     throw new Error(`Ingen gyldige modeller valgt. Tillatte modeller: ${Object.keys(IMAGE_MODEL_CONFIGS).join(', ')}`);
+  }
+  const bananaConfig = IMAGE_MODEL_CONFIGS[NANO_BANANA_3];
+  if (!bananaConfig.resolutions.includes(resolution) || !bananaConfig.outputFormats.includes(outputFormat)) {
+    throw new Error('Velg en gyldig oppløsning og et gyldig bildeformat.');
+  }
+  if ((resolution === '8K' || outputFormat !== 'standard') &&
+      (selectedModels.length !== 1 || selectedModels[0] !== NANO_BANANA_3)) {
+    throw new Error('Velg bare Nano Banana 3 for 8K, gjennomsiktig PNG eller redigerbar SVG.');
   }
 
   const logoFile = useIntuvioLogo === 'true' ? getIntuvioLogoFile(intuvioLogo) : null;
@@ -1507,7 +1582,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
     }
   }
 
-  return { prompt, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight,
+  return { prompt, aspectRatio, resolution, outputFormat, openaiSizeMode, openaiWidth, openaiHeight,
     bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
     selectedModels, inputFiles, logoFile, formats };
 }
@@ -1522,7 +1597,7 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
       return { status: 400, data: { error: error.message } };
     }
     const {
-      prompt, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight,
+      prompt, aspectRatio, resolution, outputFormat, openaiSizeMode, openaiWidth, openaiHeight,
       bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
       selectedModels, inputFiles, logoFile
     } = validated;
@@ -1576,6 +1651,7 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
       selectedModels,
       aspectRatio,
       resolution,
+      outputFormat,
       openaiSizeMode,
       openaiWidth,
       openaiHeight,
@@ -1648,10 +1724,11 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
 }
 
 const studioData = path.resolve(readEnv('STUDIO_DATA_DIR') || path.join(__dirname, 'data'));
+const webSvgDirectory = path.join(studioData, 'svg');
 const videoStudio = require('./video-studio').createVideoStudio({ readEnv, directory: path.join(studioData, 'video') });
 const { createStudioMcp } = require('./studio-mcp');
 const studioMcp = createStudioMcp({
-  readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue,
+  readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue, defaultImageModel: DEFAULT_IMAGE_MODEL,
   directory: path.join(studioData, 'mcp')
 });
 app.use('/mcp', studioMcp.router);
@@ -1684,6 +1761,12 @@ app.use('/api/video', videoStudio.router);
 app.locals.videoStudio = videoStudio;
 app.locals.studioMcp = studioMcp;
 
+app.get('/generated-svg/:filename', (req, res) => {
+  const { filename } = req.params;
+  if (!/^[a-f0-9-]{36}\.svg$/.test(filename)) return res.sendStatus(404);
+  res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  return res.download(path.join(webSvgDirectory, filename), 'nano-banana-3.svg');
+});
 app.use(express.static('public'));
 
 app.post('/generate', generateIpRateLimiter, generateUserRateLimiter, upload.array('images', 14), async (req, res) => {

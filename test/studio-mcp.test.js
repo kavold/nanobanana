@@ -65,6 +65,13 @@ test('real image route runs through authenticated MCP with isolated files, quote
       assert.match(body, /1024x1024/);
       return res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
     }
+    if (req.url === '/v1beta/interactions') {
+      assert.equal(JSON.parse(body).generation_config.image_config.task, 'svg_layering');
+      return res.end(JSON.stringify({ steps: [{ type: 'model_output', content: [
+        { type: 'image', mime_type: 'image/png', data: png.toString('base64') },
+        { type: 'image', mime_type: 'image/svg+xml', data: Buffer.from('<svg/>').toString('base64') }
+      ] }] }));
+    }
     assert.match(req.url, /:generateContent/);
     res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({
       title: 'Lilla kvadrat', description: 'Et lilla kvadrat.', keywords: ['lilla']
@@ -86,7 +93,11 @@ test('real image route runs through authenticated MCP with isolated files, quote
 
   const call = await connect(t, base, { 'x-api-key': alice });
   const other = await connect(t, base, { Authorization: `Bearer ${bob}` });
-  assert.ok((await call('catalogue', { kind: 'image' })).structuredContent.image.models.some(model => model.connected));
+  const { image: catalogue } = (await call('catalogue', { kind: 'image' })).structuredContent;
+  assert.ok(catalogue.models.some(model => model.connected));
+  assert.equal(catalogue.defaultModel, 'gpt-image-2.5-sunburst');
+  const defaultQuote = (await call('prepare_image', { prompt: 'Lilla kvadrat', aspectRatio: '1:1' })).structuredContent;
+  assert.deepEqual(defaultQuote.models, ['gpt-image-2.5-sunburst']);
   const upload = (await call('upload_link', { kind: 'image' })).structuredContent;
   const uploadPath = new URL(upload.url).pathname;
   const form = new FormData();
@@ -123,6 +134,22 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const second = (await call('prepare_image', options)).structuredContent;
   assert.equal((await call('start', { id: second.id, confirmed: true })).isError, true);
   assert.equal(paidCalls, 1);
+
+  const banana = { prompt: 'Redigerbar plakat', aspectRatio: '1:1', models: ['gemini-nano-banana-3'] };
+  const large = (await other('prepare_image', { ...banana, resolution: '8K' })).structuredContent;
+  assert.equal(large.priceUsd, 0.3402);
+  const layered = (await other('prepare_image', { ...banana, outputFormat: 'layered-svg' })).structuredContent;
+  assert.equal(layered.outputFormat, 'layered-svg');
+  await other('start', { id: layered.id, confirmed: true });
+  const [layeredResult] = (await waitForCompletion(other, layered.id)).results;
+  assert.ok(layeredResult.assetId);
+  assert.ok(layeredResult.svgAssetId);
+  assert.equal((await call('download_link', { assetId: layeredResult.svgAssetId })).isError, true);
+  const svgLink = (await other('download_link', { assetId: layeredResult.svgAssetId })).structuredContent;
+  const svg = await fetch(base + new URL(svgLink.url).pathname);
+  assert.match(svg.headers.get('content-type'), /image\/svg\+xml/);
+  assert.match(svg.headers.get('content-disposition'), /^attachment/);
+  assert.equal(await svg.text(), '<svg/>');
 });
 
 test('video MCP uses the existing quote, shared ledger, private results and per-person budget', async t => {

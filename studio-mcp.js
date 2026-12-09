@@ -15,7 +15,7 @@ const DAY = 1440 * MINUTE;
 const MB = 1024 * 1024;
 const ID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const jobId = z.string().regex(new RegExp(`^${ID}$`));
-const assetId = z.string().regex(new RegExp(`^${ID}(?::(?:[0-9]|1[0-3]))?$`));
+const assetId = z.string().regex(new RegExp(`^${ID}(?::(?:[0-9]|1[0-3])(?::svg)?)?$`));
 const aspectRatios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
 const maxUpload = { image: 50 * MB, video: 200 * MB, audio: 10 * MB };
 const isRatio = /^([1-9]\d*):([1-9]\d*)$/;
@@ -56,7 +56,7 @@ function formatMatches(width, height, ratio) {
   return Math.abs((width * h) / (height * w) - 1) <= .02;
 }
 
-function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue, directory }) {
+function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue, defaultImageModel, directory }) {
   const router = express.Router();
   const accounts = parseAccounts(readEnv('MCP_ACCOUNTS_JSON'));
   if (!accounts.size) {
@@ -107,10 +107,14 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
 
   function media(owner, id) {
     if (!assetId.safeParse(id).success) return;
-    const [uuid, index] = id.split(':');
+    const [uuid, index, variant] = id.split(':');
     if (index !== undefined) {
       const dir = jobDir(owner, uuid);
       const result = readJson(path.join(dir, 'job.json'))?.results?.[Number(index)];
+      if (variant === 'svg') {
+        if (result?.svgFilename) return { path: path.join(dir, result.svgFilename), kind: 'document', mime: 'image/svg+xml' };
+        return;
+      }
       if (result?.filename) return { path: path.join(dir, result.filename), kind: 'image', mime: result.mime };
       return;
     }
@@ -159,7 +163,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     const grant = getGrant(req.params.token, 'download');
     const asset = grant && media(grant.owner, grant.assetId);
     if (!asset) return res.sendStatus(404);
-    const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'video/mp4': 'mp4' };
+    const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'video/mp4': 'mp4' };
     res.attachment(asset.kind === 'image' ? path.basename(asset.path) :
       `studio-${grant.assetId}.${extensions[asset.mime] || 'bin'}`);
     res.type(asset.mime);
@@ -241,7 +245,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
   }
 
   function publicImageJob(job) {
-    return { ...job, results: job.results?.map(({ filename, mime, ...result }) => result) };
+    return { ...job, results: job.results?.map(({ filename, mime, svgFilename, ...result }) => result) };
   }
 
   async function runImage(owner, id, quote) {
@@ -268,7 +272,8 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
         const matches = quote.exact ? width === quote.exact.width && height === quote.exact.height :
           formatMatches(width, height, quote.body.aspectRatio);
         return { model: result.model, status: 'completed', assetId: `${id}:${index}`,
-          filename, mime: `image/${format}`, width, height, formatMatches: matches };
+          filename, mime: `image/${format}`, width, height, formatMatches: matches,
+          ...(result.svg && { svgFilename: path.basename(result.svg), svgAssetId: `${id}:${index}:svg` }) };
       }));
       job.status = job.results.some(result => result.assetId) ? 'completed' : 'failed';
       if (job.status === 'failed') job.message = response.data.error || 'Modellen returnerte ikke et bilde.';
@@ -314,7 +319,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       videoTask: idString.optional()
     }, readOnly, ({ kind, videoTask } = {}) => {
       const catalogue = {};
-      if (kind !== 'video') catalogue.image = { models: imageCatalogue(), aspectRatios, imagesPerDay: account.imagesPerDay,
+      if (kind !== 'video') catalogue.image = { models: imageCatalogue(), defaultModel: defaultImageModel, aspectRatios, imagesPerDay: account.imagesPerDay,
         logos: ['wordmark-color', 'wordmark-white', 'mark-color', 'mark-white'] };
       if (kind !== 'image') {
         const video = videoStudio.catalogue();
@@ -334,9 +339,10 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     tool('studio_prepare_image', 'Validate image settings and prepare a job without calling providers. Show the user the format and number of model runs before asking to start.', {
       prompt: z.string().trim().min(1).max(12000).optional(),
       preset: z.literal('restore_vintage_photo').optional(),
-      models: z.array(idString).min(1).max(8),
+      models: z.array(idString).min(1).max(8).optional(),
       aspectRatio: z.enum(aspectRatios).optional(),
-      resolution: z.enum(['1K', '2K', '4K']).optional(),
+      resolution: z.enum(['1K', '2K', '4K', '8K']).optional(),
+      outputFormat: z.enum(['standard', 'transparent-png', 'layered-svg']).optional(),
       exact: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
       imageAssetIds: z.array(assetId).max(14).optional(),
       brandGuidelines: z.boolean().optional(),
@@ -352,7 +358,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
         body.resolution ||= '4K';
       }
       if (!body.prompt || !body.aspectRatio) throw new Error('Oppgi motiv og ønsket sideforhold.');
-      models = [...new Set(models)];
+      models = [...new Set(models || [defaultImageModel])];
       const available = imageCatalogue();
       const chosen = models.map(id => available.find(model => model.id === id && model.connected));
       if (chosen.some(model => !model)) throw new Error('Velg modeller som finnes i katalogen og har leverandørtilgang.');
@@ -375,8 +381,14 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
         }
       }
       const id = createEntry(quotes, owner, { kind: 'image', body, exact, models, ids: imageAssetIds }, 20);
-      return { id, models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, exact, formats,
-        priceUsd: null, note: 'Bilder telles per valgt modell. Leverandørpris og eventuell AI-navngivning avregnes separat.' };
+      const outputFormat = body.outputFormat || 'standard';
+      const bananaOutputUsd = chosen.length === 1 && chosen[0].id === 'gemini-nano-banana-3' && outputFormat !== 'layered-svg'
+        ? { '1K': 0.0336, '2K': 0.0504, '4K': 0.113, '8K': 0.3402 }[resolution] : null;
+      const note = outputFormat === 'layered-svg'
+        ? 'Google fakturerer per generert rasterlag. Samlet pris avhenger av antall lag, input og resonnering.'
+        : 'Eventuelt prisanslag gjelder bildeoutput. Input, resonnering og AI-navngivning avregnes separat.';
+      return { id, models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, outputFormat, exact, formats,
+        priceUsd: bananaOutputUsd, note };
     });
 
     tool('studio_prepare_video', 'Validate video settings and reference files and return a USD estimate without starting generation. Show the estimate and ask the user to confirm.', {

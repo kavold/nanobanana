@@ -612,6 +612,13 @@
                 <label>Modellvalg:</label>
                 <div class="model-select-grid">
                     <label class="model-option">
+                        <input type="checkbox" name="models" value="gemini-nano-banana-3">
+                        <span>
+                            <strong>Nano Banana 3</strong>
+                            <small>Googles bildemodell for generering og redigering med referansebilder, opptil 8K.</small>
+                        </span>
+                    </label>
+                    <label class="model-option">
                         <input type="checkbox" name="models" value="gemini-3.1-flash-image">
                         <span>
                             <strong>Gemini 3.1 Flash Image</strong>
@@ -736,6 +743,17 @@
                     <option value="1K" selected>1K</option>
                     <option value="2K">2K</option>
                     <option value="4K">4K</option>
+                    <option value="8K" disabled>8K</option>
+                </select>
+                <small id="bananaExportPrice" hidden></small>
+            </div>
+
+            <div class="form-group" id="bananaFormatGroup" hidden>
+                <label for="bananaOutputFormat">Filformat:</label>
+                <select id="bananaOutputFormat">
+                    <option value="standard">Standard</option>
+                    <option value="transparent-png">PNG med gjennomsiktig bakgrunn</option>
+                    <option value="layered-svg">Redigerbar SVG med PNG-forhåndsvisning</option>
                 </select>
             </div>
 
@@ -954,6 +972,8 @@
                 if (item.metadataWarning) html += `<p role="status">${escapeHtml(item.metadataWarning)}</p>`;
                 html += '<div class="image-actions">';
                 html += `<a href="${imageUrl}" download="${escapeHtml(item.image.split('/').pop())}" class="download-btn">Last ned bilde</a>`;
+                if (item.svg) html += `<a href="${escapeHtml(item.svg)}" class="download-btn" download>Last ned redigerbar SVG</a>`;
+                if (item.width && item.height) html += `<span>${Number(item.width)} × ${Number(item.height)} px</span>`;
                 html += `<button type="button" class="download-btn" data-animate-video="${imageUrl}">Bruk i video</button>`;
                 html += `<button type="button" class="download-btn" style="margin-left: 10px; background: linear-gradient(135deg, #0f766e 0%, #0f4c81 100%);" onclick="addGeneratedImageAsReference('${imageUrl}')">Bruk som referanse</button>`;
                 html += '</div>';
@@ -1096,6 +1116,7 @@
             const onlyOpenAIImage = isOnlyOpenAIImageSelected();
             const onlyFlux2Max = isOnlyFlux2MaxSelected();
             const selectedModels = getSelectedModels();
+            const onlyNanoBanana3 = selectedModels.length === 1 && selectedModels[0] === 'gemini-nano-banana-3';
             const hasOpenAIImage = selectedModels.some((model) => OPENAI_IMAGE_MODELS.has(model));
             const hasGrokImagine = selectedModels.includes(GROK_IMAGINE_IMAGE_MODEL);
             const hasFlux2Max = selectedModels.includes(FLUX_2_MAX_MODEL);
@@ -1124,11 +1145,20 @@
             bflHeightInput.disabled = !showBflExactSizeFields;
             const resolutionSelect = document.getElementById('resolution');
             for (const option of resolutionSelect.options) {
-                option.disabled = hasGeminiFlashLite && option.value !== '1K';
+                option.disabled = (hasGeminiFlashLite && option.value !== '1K') || (option.value === '8K' && !onlyNanoBanana3);
             }
             if (hasGeminiFlashLite) {
                 resolutionSelect.value = '1K';
             }
+            if (!onlyNanoBanana3 && resolutionSelect.value === '8K') resolutionSelect.value = '4K';
+            document.getElementById('bananaFormatGroup').hidden = !onlyNanoBanana3;
+            const format = document.getElementById('bananaOutputFormat');
+            format.disabled = !onlyNanoBanana3;
+            const price = document.getElementById('bananaExportPrice');
+            price.hidden = !onlyNanoBanana3 || (resolutionSelect.value !== '8K' && format.value !== 'layered-svg');
+            price.textContent = format.value === 'layered-svg'
+                ? 'Google fakturerer per generert rasterlag. Prisen varierer med antall lag og oppløsning.'
+                : 'Bildeoutput ved 8K koster ca. 0,34 USD. Input og eventuell resonnering kommer i tillegg.';
 
             if (hasGrokImagine) {
                 document.getElementById('imageHelpText').textContent = selectedModels.length > 1
@@ -1148,6 +1178,8 @@
         }
 
         let selectedFiles = [];
+        document.getElementById('resolution').addEventListener('change', updateSizeControls);
+        document.getElementById('bananaOutputFormat').addEventListener('change', updateSizeControls);
 
         document.querySelectorAll('input[name="models"]').forEach((input) => {
             input.addEventListener('change', () => {
@@ -1215,6 +1247,8 @@
             }
             formData.append('aspectRatio', aspectRatio);
             formData.append('resolution', resolution);
+            const bananaFormat = document.getElementById('bananaOutputFormat');
+            if (!bananaFormat.disabled) formData.append('outputFormat', bananaFormat.value);
             formData.append('openaiSizeMode', openaiSizeMode);
             formData.append('openaiWidth', openaiWidth);
             formData.append('openaiHeight', openaiHeight);
