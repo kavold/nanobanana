@@ -543,7 +543,7 @@ function buildGenerationPrompt(prompt, useIntuvioBrandGuidelines, selectedLogo) 
   }
   instructions.push(selectedLogo
     ? `The final supplied reference image is the selected ${selectedLogo.label}. Use only that exact logo when a logo is needed in the output. Preserve its shape, proportions, colors, and lettering. Do not redraw, reinterpret, or invent any logo or additional brand mark.`
-    : 'Do not include any logo, wordmark, logomark, or invented brand symbol in the output. No logo was selected as input.');
+    : 'Do not add an Intuvio logo unless one is provided as a reference. Include other logos, wordmarks, and brand symbols only when explicitly requested or supplied as references.');
   return instructions.join('\n\n');
 }
 

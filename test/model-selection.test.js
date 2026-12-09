@@ -147,7 +147,7 @@ test('image generation uses selected model capabilities and reports provider fai
   assert.equal(defaultResult.data.results[0].model, 'gpt-image-2.5-sunburst');
   assert.equal(upstreamRequests[0].path, '/images/generations');
   assert.equal(upstreamRequests[0].body.model, 'gpt-image-2.5-sunburst');
-  assert.match(upstreamRequests[0].body.prompt, /^A test image\n\nDo not include any logo/);
+  assert.match(upstreamRequests[0].body.prompt, /^A test image\n\nDo not add an Intuvio logo/);
 
   const exactResult = await generate({
     models: 'gpt-image-2.5-flare',
@@ -184,7 +184,7 @@ test('image generation uses selected model capabilities and reports provider fai
     assert.ok(openaiPrompt.includes(rule), `Missing brand rule: ${rule}`);
   }
   assert.match(openaiPrompt, /Never add visible text, numbers, labels, slogans, URLs/);
-  assert.match(openaiPrompt, /No logo was selected as input/);
+  assert.match(openaiPrompt, /Do not add an Intuvio logo unless one is provided as a reference/);
 
   const brandedGemini = await generate({ models: 'gemini-3.1-flash-lite-image', useIntuvioBrandGuidelines: 'true' });
   assert.equal(brandedGemini.response.status, 200);
@@ -206,7 +206,7 @@ test('image generation uses selected model capabilities and reports provider fai
     const request = upstreamRequests.at(-1).body;
     assert.equal(request.contents[0].parts.length, 2);
     assert.match(request.contents[0].parts[0].text, /final supplied reference image is the selected/);
-    assert.doesNotMatch(request.contents[0].parts[0].text, /No logo was selected as input/);
+    assert.doesNotMatch(request.contents[0].parts[0].text, /Do not add an Intuvio logo unless one is provided as a reference/);
     assert.equal(request.contents[0].parts[1].inlineData.data,
       fs.readFileSync(path.join(__dirname, '..', 'public', 'brand', filename)).toString('base64'));
   }
@@ -287,9 +287,13 @@ test('image generation uses selected model capabilities and reports provider fai
   assert.equal(large.response.status, 200);
   assert.equal(upstreamRequests.at(-1).body.response_format.image_size, '8K');
 
-  const layered = await generate({ models: banana, outputFormat: 'layered-svg' });
+  const logoPrompt = 'Lag en AKTIN-logo på gjennomsiktig bakgrunn med primærfarge #6FBAC6. Se aktin.no.';
+  const layered = await generate({ models: banana, outputFormat: 'layered-svg', prompt: logoPrompt });
   assert.equal(layered.response.status, 200);
-  assert.equal(upstreamRequests.at(-1).body.generation_config.image_config.task, 'svg_layering');
+  const svgRequest = upstreamRequests.at(-1).body;
+  assert.equal(svgRequest.generation_config.image_config.task, 'svg_layering');
+  assert.equal(svgRequest.input[0].text.split('\n\n')[0], logoPrompt);
+  assert.match(svgRequest.input[0].text, /Include other logos, wordmarks, and brand symbols only when explicitly requested or supplied/);
   const svgUrl = `${base}${layered.data.results[0].svg}`;
   const deniedSvg = await fetch(svgUrl, { redirect: 'manual' });
   assert.equal(deniedSvg.status, 401);
