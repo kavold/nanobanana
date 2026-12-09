@@ -17,12 +17,16 @@ Node.js/Express-app for bildegenerering og bilderedigering med Gemini, GPT Image
 - Eksakt pixelstorrelse for GPT Image-modeller nar en av dem brukes alene
 - Modellvalg per request:
   - `gemini-nano-banana-3`
+  - `gpt-image-2.6-sunburst`
+  - `gpt-image-2.6-flare`
   - `gpt-image-2.5-sunburst` (standard)
   - `gpt-image-2.5-flare`
   - `gpt-image-2`
   - `grok-imagine-image-2.0`
   - `flux-2-max`
+  - `flux-3.1-image-fast` og `flux-3.1-image-quality`
 - Side-ved-side sammenligning ved a velge flere modeller samtidig
+- Velg bildekvalitet, planlegging eller resonnering per modell der de støttes.
 - Nedlasting av genererte bilder fra webgrensesnittet
 
 ## Oppsett lokalt
@@ -257,6 +261,11 @@ For SVG leveres `svgAssetId` i tillegg til PNG-ens `assetId`. Begge kan lastes n
 
 Eksisterende kall kan fortsatt angi `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`
 (kun 1K) og `gemini-3-pro-image` direkte i `models`, både via MCP og `/generate`.
+For en sammenligning kan `modelSettings` angi egne innstillinger per modell, for eksempel
+`{"gpt-image-2.6-sunburst":{"quality":"high","complexity":"medium"}}`.
+Send objektet direkte i MCP og som JSON-tekst i multipart-feltet til `/generate`.
+MCP-katalogen viser hvilke verdier som støttes. Fast og Quality for FLUX 3.1 velges
+som separate modeller og kan kjøres i samme sammenligning.
 
 Du kan få en engangslenke til opplasting av referansefiler. Lim fil-ID-en
 siden viser inn i chatten. Opplastingslenken varer i 15 minutter, og
@@ -326,11 +335,15 @@ Alle grenser kan justeres via miljo-variabler i `.env`/Railway.
       - `gemini-3.1-flash-image`
       - `gemini-3.1-flash-lite-image`
       - `gemini-3-pro-image`
+      - `gpt-image-2.6-sunburst`
+      - `gpt-image-2.6-flare`
       - `gpt-image-2.5-sunburst`
       - `gpt-image-2.5-flare`
       - `gpt-image-2`
       - `grok-imagine-image-2.0`
       - `flux-2-max`
+      - `flux-3.1-image-fast`
+      - `flux-3.1-image-quality`
   - Returnerer:
     - `results[]` med ett resultatobjekt per modell (`model`, `label`, `text`, `image`, `error`)
     - Grok-resultater mottas som base64 (med URL-fallback), lagres lokalt og returneres som lokal bildesti.

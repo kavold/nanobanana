@@ -64,6 +64,21 @@
         .form-group {
             margin-bottom: 20px;
         }
+        .image-model-settings {
+            margin: 12px 0 0;
+            padding: 8px 12px 10px;
+            border: 1px solid #d7dee9;
+            border-radius: 8px;
+        }
+        .image-model-settings:not([hidden]) {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 10px;
+        }
+        .image-model-settings legend {
+            padding: 0 5px;
+            font-weight: 600;
+        }
         .model-select-grid {
             display: grid;
             grid-template-columns: 1fr;
@@ -619,6 +634,20 @@
                         </span>
                     </label>
                     <label class="model-option">
+                        <input type="checkbox" name="models" value="gpt-image-2.6-sunburst">
+                        <span>
+                            <strong>GPT Image 2.6 Sunburst</strong>
+                            <small>For detaljerte komposisjoner og presis redigering.</small>
+                        </span>
+                    </label>
+                    <label class="model-option">
+                        <input type="checkbox" name="models" value="gpt-image-2.6-flare">
+                        <span>
+                            <strong>GPT Image 2.6 Flare</strong>
+                            <small>For rask iterasjon med ulike kvalitetsnivåer.</small>
+                        </span>
+                    </label>
+                    <label class="model-option">
                         <input type="checkbox" name="models" value="gpt-image-2.5-sunburst" checked>
                         <span>
                             <strong>GPT Image 2.5 Sunburst</strong>
@@ -647,13 +676,28 @@
                         </span>
                     </label>
                     <label class="model-option">
+                        <input type="checkbox" name="models" value="flux-3.1-image-fast">
+                        <span>
+                            <strong>FLUX 3.1 Image Fast</strong>
+                            <small>Rask modus med opptil 10 referansebilder og 4K.</small>
+                        </span>
+                    </label>
+                    <label class="model-option">
+                        <input type="checkbox" name="models" value="flux-3.1-image-quality">
+                        <span>
+                            <strong>FLUX 3.1 Image Quality</strong>
+                            <small>Kvalitetsmodus med opptil 10 referansebilder og 4K.</small>
+                        </span>
+                    </label>
+                    <label class="model-option">
                         <input type="checkbox" name="models" value="flux-2-max">
                         <span>
                             <strong>FLUX.2 Max</strong>
-                            <small>Høyeste kvalitetsmodell fra Black Forest Labs. Støtter tekst-til-bilde og opptil 10 referansebilder.</small>
+                            <small>FLUX.2-modell for sammenligning, med opptil 10 referansebilder.</small>
                         </span>
                     </label>
                 </div>
+                <div id="imageModelSettings"></div>
             </div>
 
             <div class="form-group" id="openaiSizeControls" style="display: none;">
@@ -931,6 +975,8 @@
             let html = '<div class="result-card">';
             html += `<h4>${escapeHtml(item.label || item.model || 'Modell')}</h4>`;
             html += `<p class="result-model-id">${escapeHtml(item.model || '')}</p>`;
+            const settings = Object.entries(item.settings || {}).map(([key, value]) => `${IMAGE_SETTING_LABELS[key]}: ${IMAGE_SETTING_VALUES[value] || value}`);
+            if (settings.length) html += `<p class="result-model-id">${escapeHtml(settings.join(' · '))}</p>`;
 
             if (item.error) {
                 html += `<div class="model-error"><strong>Feil:</strong> ${escapeHtml(item.error)}</div>`;
@@ -968,9 +1014,13 @@
             return html;
         }
 
-        const OPENAI_IMAGE_MODELS = new Set(['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2']);
+        const OPENAI_26_MODELS = ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'];
+        const OPENAI_IMAGE_MODELS = new Set([...OPENAI_26_MODELS, 'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2']);
         const GROK_IMAGINE_IMAGE_MODEL = 'grok-imagine-image-2.0';
         const FLUX_2_MAX_MODEL = 'flux-2-max';
+        const FLUX_MODELS = new Set([FLUX_2_MAX_MODEL, 'flux-3.1-image-fast', 'flux-3.1-image-quality']);
+        const IMAGE_SETTING_LABELS = { quality: 'Bildekvalitet', complexity: 'Planlegging', thinkingLevel: 'Resonnering' };
+        const IMAGE_SETTING_VALUES = { '': 'Standard', auto: 'Auto', minimal: 'Minimal', low: 'Lav', medium: 'Middels', high: 'Høy', xhigh: 'Ekstra høy', max: 'Maks' };
         const OPENAI_MIN_IMAGE_PIXELS = 655360;
         const OPENAI_MAX_IMAGE_PIXELS = 8294400;
         const OPENAI_MAX_IMAGE_EDGE = 3840;
@@ -1007,17 +1057,13 @@
             return selectedModels.length === 1 && OPENAI_IMAGE_MODELS.has(selectedModels[0]);
         }
 
-        function isFlux2MaxSelected() {
-            return getSelectedModels().includes(FLUX_2_MAX_MODEL);
-        }
-
         function isGrokImagineSelected() {
             return getSelectedModels().includes(GROK_IMAGINE_IMAGE_MODEL);
         }
 
         function getMaxInputImages() {
             let maxImages = 14;
-            if (isFlux2MaxSelected()) {
+            if (getSelectedModels().some(model => FLUX_MODELS.has(model))) {
                 maxImages = Math.min(maxImages, BFL_MAX_INPUT_IMAGES);
             }
             if (isGrokImagineSelected()) {
@@ -1097,7 +1143,7 @@
             const onlyNanoBanana3 = selectedModels.length === 1 && selectedModels[0] === 'gemini-nano-banana-3';
             const hasOpenAIImage = selectedModels.some((model) => OPENAI_IMAGE_MODELS.has(model));
             const hasGrokImagine = selectedModels.includes(GROK_IMAGINE_IMAGE_MODEL);
-            const hasFlux2Max = selectedModels.includes(FLUX_2_MAX_MODEL);
+            const hasFlux = selectedModels.some(model => FLUX_MODELS.has(model));
             const hasGemini = selectedModels.some((model) => model.startsWith('gemini-'));
             const maxImages = getMaxInputImages();
             const openaiSizeMode = document.getElementById('openaiSizeMode').value;
@@ -1109,6 +1155,9 @@
             const openaiHeightInput = document.getElementById('openaiHeight');
             const bflWidthInput = document.getElementById('bflWidth');
             const bflHeightInput = document.getElementById('bflHeight');
+            document.querySelectorAll('#imageModelSettings fieldset').forEach(group => {
+                group.hidden = group.disabled = !selectedModels.includes(group.dataset.model);
+            });
 
             document.getElementById('openaiSizeControls').style.display = onlyOpenAIImage ? 'block' : 'none';
             document.getElementById('openaiExactSizeFields').style.display = showExactSizeFields ? 'grid' : 'none';
@@ -1136,10 +1185,8 @@
                 document.getElementById('imageHelpText').textContent = selectedModels.length > 1
                     ? `Last opp inntil ${maxImages} egne referansebilder når Grok Imagine sammenlignes med andre modeller. Bildene tilpasses automatisk før modellkallene.`
                     : `Grok Imagine støtter opptil ${maxImages} egne referansebilder med dette logovalget. Store mobilbilder tilpasses automatisk før modellkallet.`;
-            } else if (hasFlux2Max && hasGemini) {
-                document.getElementById('imageHelpText').textContent = `Last opp inntil ${maxImages} egne bilder når FLUX.2 Max er valgt. Store bilder tilpasses automatisk til den strengeste valgte modellen.`;
-            } else if (hasFlux2Max) {
-                document.getElementById('imageHelpText').textContent = `Last opp inntil ${maxImages} egne bilder når FLUX.2 Max er valgt. Store mobilbilder forminskes automatisk før modellkallet.`;
+            } else if (hasFlux) {
+                document.getElementById('imageHelpText').textContent = `Last opp inntil ${maxImages} egne bilder når FLUX er valgt. Store bilder tilpasses automatisk før modellkallene.`;
             } else if (hasOpenAIImage && hasGemini) {
                 document.getElementById('imageHelpText').textContent = `Last opp inntil ${maxImages} egne bilder som referanse. Bildene tilpasses automatisk til Geminis samlede inline-grense ved sammenligning.`;
             } else if (onlyOpenAIImage) {
@@ -1154,6 +1201,33 @@
         document.getElementById('bananaOutputFormat').addEventListener('change', updateSizeControls);
 
         document.querySelectorAll('input[name="models"]').forEach((input) => {
+            const model = input.value;
+            const options = {};
+            if (OPENAI_IMAGE_MODELS.has(model)) {
+                options.quality = ['auto', 'low', 'medium', 'high'];
+                if (model !== 'gpt-image-2') options.quality.push('xhigh', 'max');
+            }
+            if (OPENAI_26_MODELS.includes(model)) options.complexity = ['', 'low', 'medium', 'high'];
+            if (model === 'gemini-nano-banana-3') options.thinkingLevel = ['', 'minimal', 'medium', 'high'];
+            if (model === GROK_IMAGINE_IMAGE_MODEL) options.quality = ['medium', 'low', 'auto'];
+            if (Object.keys(options).length) {
+                const group = document.createElement('fieldset');
+                group.className = 'image-model-settings';
+                group.dataset.model = model;
+                const legend = document.createElement('legend');
+                legend.textContent = input.closest('label').querySelector('strong').textContent;
+                group.append(legend);
+                for (const [key, values] of Object.entries(options)) {
+                    const label = document.createElement('label');
+                    label.textContent = IMAGE_SETTING_LABELS[key];
+                    const select = document.createElement('select');
+                    select.name = key;
+                    for (const value of values) select.add(new Option(IMAGE_SETTING_VALUES[value], value));
+                    label.append(select);
+                    group.append(label);
+                }
+                document.getElementById('imageModelSettings').append(group);
+            }
             input.addEventListener('change', () => {
                 updateSizeControls();
                 updateImageCounter();
@@ -1219,6 +1293,12 @@
             }
             formData.append('aspectRatio', aspectRatio);
             formData.append('resolution', resolution);
+            const modelSettings = {};
+            for (const group of document.querySelectorAll('#imageModelSettings fieldset:not([disabled])')) {
+                const values = [...group.querySelectorAll('select')].filter(input => input.value);
+                modelSettings[group.dataset.model] = Object.fromEntries(values.map(input => [input.name, input.value]));
+            }
+            formData.append('modelSettings', JSON.stringify(modelSettings));
             const bananaFormat = document.getElementById('bananaOutputFormat');
             if (!bananaFormat.disabled) formData.append('outputFormat', bananaFormat.value);
             formData.append('openaiSizeMode', openaiSizeMode);

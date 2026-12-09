@@ -78,7 +78,7 @@ function fileToXaiImage(file) {
   };
 }
 
-function buildXaiImageRequest({ modelId, prompt, files, aspectRatio, resolution }) {
+function buildXaiImageRequest({ modelId, prompt, files, aspectRatio, resolution, quality = XAI_DEFAULT_QUALITY }) {
   const inputFiles = Array.isArray(files) ? files : [];
   if (inputFiles.length > XAI_MAX_INPUT_IMAGES) {
     throw new Error(`Grok Imagine stotter maks ${XAI_MAX_INPUT_IMAGES} referansebilder via API.`);
@@ -89,7 +89,7 @@ function buildXaiImageRequest({ modelId, prompt, files, aspectRatio, resolution 
     prompt,
     aspect_ratio: resolveXaiAspectRatio(aspectRatio),
     resolution: resolveXaiResolution(resolution),
-    quality: XAI_DEFAULT_QUALITY,
+    quality,
     response_format: 'b64_json'
   };
 
@@ -126,13 +126,14 @@ async function requestXaiImage({
   files,
   aspectRatio,
   resolution,
+  quality,
   fetchImpl = fetch
 }) {
   if (!apiKey) {
     throw new Error('XAI_API_KEY mangler. Sett miljovariabelen for a bruke Grok Imagine.');
   }
 
-  const request = buildXaiImageRequest({ modelId, prompt, files, aspectRatio, resolution });
+  const request = buildXaiImageRequest({ modelId, prompt, files, aspectRatio, resolution, quality });
   const normalizedBaseUrl = String(baseUrl || 'https://api.x.ai/v1').replace(/\/+$/, '');
   const response = await fetchImpl(`${normalizedBaseUrl}${request.pathname}`, {
     method: 'POST',

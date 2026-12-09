@@ -271,7 +271,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
         const { width, height, format } = await sharp(path.join(dir, filename)).metadata();
         const matches = quote.exact ? width === quote.exact.width && height === quote.exact.height :
           formatMatches(width, height, quote.body.aspectRatio);
-        return { model: result.model, status: 'completed', assetId: `${id}:${index}`,
+        return { model: result.model, status: 'completed', assetId: `${id}:${index}`, settings: result.settings,
           filename, mime: `image/${format}`, width, height, formatMatches: matches,
           ...(result.svg && { svgFilename: path.basename(result.svg), svgAssetId: `${id}:${index}:svg` }) };
       }));
@@ -339,7 +339,10 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     tool('studio_prepare_image', 'Validate image settings and prepare a job without calling providers. Show the user the format and number of model runs before asking to start.', {
       prompt: z.string().trim().min(1).max(12000).optional(),
       preset: z.literal('restore_vintage_photo').optional(),
-      models: z.array(idString).min(1).max(8).optional(),
+      models: z.array(idString).min(1).max(13).optional(),
+      modelSettings: z.record(idString, z.strictObject({
+        quality: idString.optional(), complexity: idString.optional(), thinkingLevel: idString.optional()
+      })).optional(),
       aspectRatio: z.enum(aspectRatios).optional(),
       resolution: z.enum(['1K', '2K', '4K', '8K']).optional(),
       outputFormat: z.enum(['standard', 'transparent-png', 'layered-svg']).optional(),
@@ -372,7 +375,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       Object.assign(body, { models, useIntuvioBrandGuidelines: String(Boolean(brandGuidelines)),
         useIntuvioLogo: String(Boolean(logo)), intuvioLogo: logo, imageTitle: title, imageKeywords: keywords,
         useGoogleSearch: String(Boolean(googleSearch)) });
-      const { resolution, formats } = validateImageRequest(body, imageSources(owner, imageAssetIds), { describeFormats: true });
+      const { resolution, formats, modelSettings } = validateImageRequest(body, imageSources(owner, imageAssetIds), { describeFormats: true });
       for (const format of formats) {
         if ((format.aspectRatio && format.aspectRatio !== body.aspectRatio) ||
             (format.resolution && format.resolution !== resolution) ||
@@ -387,7 +390,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       const note = outputFormat === 'layered-svg'
         ? 'Google fakturerer per generert rasterlag. Samlet pris avhenger av antall lag, input og resonnering.'
         : 'Eventuelt prisanslag gjelder bildeoutput. Input, resonnering og AI-navngivning avregnes separat.';
-      return { id, models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, outputFormat, exact, formats,
+      return { id, models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, outputFormat, exact, formats, modelSettings,
         priceUsd: bananaOutputUsd, note };
     });
 

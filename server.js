@@ -455,6 +455,9 @@ const BFL_POLL_INTERVAL_MS = readEnvNumber('BFL_POLL_INTERVAL_MS', 750);
 const BFL_POLL_TIMEOUT_MS = readEnvNumber('BFL_POLL_TIMEOUT_SECONDS', 120) * 1000;
 
 const NANO_BANANA_3 = 'gemini-nano-banana-3';
+const OPENAI_IMAGE_QUALITY = ['auto', 'low', 'medium', 'high'];
+const OPENAI_EXTENDED_IMAGE_QUALITY = [...OPENAI_IMAGE_QUALITY, 'xhigh', 'max'];
+const OPENAI_IMAGE_26_SETTINGS = { quality: OPENAI_EXTENDED_IMAGE_QUALITY, complexity: ['low', 'medium', 'high'] };
 const IMAGE_MODEL_CONFIGS = {
   [NANO_BANANA_3]: {
     label: 'Gemini Nano Banana 3',
@@ -462,7 +465,8 @@ const IMAGE_MODEL_CONFIGS = {
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
     resolutions: ['1K', '2K', '4K', '8K'],
-    outputFormats: ['standard', 'transparent-png', 'layered-svg']
+    outputFormats: ['standard', 'transparent-png', 'layered-svg'],
+    settings: { thinkingLevel: ['minimal', 'medium', 'high'] }
   },
   'gemini-3.1-flash-image': {
     label: 'Gemini 3.1 Flash Image',
@@ -486,33 +490,72 @@ const IMAGE_MODEL_CONFIGS = {
     supportsAspectRatio: true,
     supportsGoogleSearch: false
   },
+  'gpt-image-2.6-sunburst': {
+    label: 'GPT Image 2.6 Sunburst',
+    provider: 'openai',
+    supportsAspectRatio: true,
+    supportsGoogleSearch: false,
+    supportsExactSize: true,
+    settings: OPENAI_IMAGE_26_SETTINGS
+  },
+  'gpt-image-2.6-flare': {
+    label: 'GPT Image 2.6 Flare',
+    provider: 'openai',
+    supportsAspectRatio: true,
+    supportsGoogleSearch: false,
+    supportsExactSize: true,
+    settings: OPENAI_IMAGE_26_SETTINGS
+  },
   'gpt-image-2.5-sunburst': {
     label: 'GPT Image 2.5 Sunburst',
     provider: 'openai',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
-    supportsExactSize: true
+    supportsExactSize: true,
+    settings: { quality: OPENAI_EXTENDED_IMAGE_QUALITY }
   },
   'gpt-image-2.5-flare': {
     label: 'GPT Image 2.5 Flare',
     provider: 'openai',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
-    supportsExactSize: true
+    supportsExactSize: true,
+    settings: { quality: OPENAI_EXTENDED_IMAGE_QUALITY }
   },
   'gpt-image-2': {
     label: 'GPT Image 2',
     provider: 'openai',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
-    supportsExactSize: true
+    supportsExactSize: true,
+    settings: { quality: OPENAI_IMAGE_QUALITY }
   },
   'grok-imagine-image-2.0': {
     label: 'Grok Imagine Image 2.0',
     provider: 'xai',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
-    maxInputImages: XAI_MAX_INPUT_IMAGES
+    maxInputImages: XAI_MAX_INPUT_IMAGES,
+    settings: { quality: ['auto', 'low', 'medium'] },
+    defaultSettings: { quality: 'medium' }
+  },
+  'flux-3.1-image-fast': {
+    label: 'FLUX 3.1 Image Fast',
+    provider: 'bfl',
+    endpoint: 'flux-3.1-image',
+    mode: 'fast',
+    supportsAspectRatio: true,
+    supportsGoogleSearch: false,
+    maxInputImages: 10
+  },
+  'flux-3.1-image-quality': {
+    label: 'FLUX 3.1 Image Quality',
+    provider: 'bfl',
+    endpoint: 'flux-3.1-image',
+    mode: 'quality',
+    supportsAspectRatio: true,
+    supportsGoogleSearch: false,
+    maxInputImages: 10
   },
   'flux-2-max': {
     label: 'FLUX.2 Max',
@@ -520,6 +563,7 @@ const IMAGE_MODEL_CONFIGS = {
     endpoint: 'flux-2-max',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
+    supportsExactSize: true,
     maxInputImages: 10
   }
 };
@@ -591,7 +635,7 @@ function normalizeSelectedModels(rawModels) {
     .map((value) => value.trim());
   const fallbackModels = requested.length > 0 ? requested : [DEFAULT_IMAGE_MODEL];
   const uniqueModels = [...new Set(fallbackModels)];
-  return uniqueModels.filter((model) => IMAGE_MODEL_CONFIGS[model]);
+  return uniqueModels.filter((model) => Object.hasOwn(IMAGE_MODEL_CONFIGS, model));
 }
 
 function getModelProvider(modelId) {
@@ -641,7 +685,7 @@ function validateBflInputFiles(files, selectedModels) {
   }
 
   if (files.length > BFL_MAX_INPUT_IMAGES) {
-    return `FLUX.2 Max stotter maks ${BFL_MAX_INPUT_IMAGES} referansebilder via API. Fjern ${files.length - BFL_MAX_INPUT_IMAGES} bilde(r) og prov igjen.`;
+    return `FLUX støtter maks ${BFL_MAX_INPUT_IMAGES} referansebilder via API. Fjern ${files.length - BFL_MAX_INPUT_IMAGES} bilde(r) og prøv igjen.`;
   }
 
   return null;
@@ -983,7 +1027,7 @@ async function requestOpenAIImages(pathname, { jsonBody, formData }) {
 async function generateWithOpenAIImageModel(modelId, modelConfigMeta, requestContext) {
   const modelResult = createImageModelResult(modelId, modelConfigMeta);
   try {
-    const { prompt, files, selectedModels, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight } = requestContext;
+    const { prompt, files, selectedModels, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight, settings } = requestContext;
     const resolvedSize = resolveOpenAIImageSize({
       selectedModels,
       aspectRatio,
@@ -1001,8 +1045,8 @@ async function generateWithOpenAIImageModel(modelId, modelConfigMeta, requestCon
 
     const hasInputImages = files && files.length > 0;
     const responseData = hasInputImages
-      ? await generateOpenAIImageEdit(modelId, prompt, files, resolvedSize.size)
-      : await generateOpenAIImage(modelId, prompt, resolvedSize.size);
+      ? await generateOpenAIImageEdit(modelId, prompt, files, resolvedSize.size, settings)
+      : await generateOpenAIImage(modelId, prompt, resolvedSize.size, settings);
 
     Object.assign(modelResult, await saveInlineImage(responseData.data[0].b64_json, modelId, requestContext));
     if (responseData.data[0].revised_prompt) {
@@ -1032,21 +1076,23 @@ async function generateWithOpenAIImageModel(modelId, modelConfigMeta, requestCon
   return modelResult;
 }
 
-async function generateOpenAIImage(modelId, prompt, size) {
+async function generateOpenAIImage(modelId, prompt, size, settings) {
   const payload = {
     model: modelId,
     prompt,
-    size
+    size,
+    ...settings
   };
 
   return requestOpenAIImages('/images/generations', { jsonBody: payload });
 }
 
-async function generateOpenAIImageEdit(modelId, prompt, files, size) {
+async function generateOpenAIImageEdit(modelId, prompt, files, size, settings) {
   const formData = new FormData();
   formData.append('model', modelId);
   formData.append('prompt', prompt);
   formData.append('size', size);
+  for (const [field, value] of Object.entries(settings)) formData.append(field, value);
 
   for (const file of files) {
     const imageBlob = new Blob([fs.readFileSync(file.path)], { type: file.mimetype });
@@ -1058,7 +1104,7 @@ async function generateOpenAIImageEdit(modelId, prompt, files, size) {
 
 async function generateWithXaiImageModel(modelId, modelConfigMeta, requestContext) {
   const modelResult = createImageModelResult(modelId, modelConfigMeta);
-  const { prompt, files, aspectRatio, resolution } = requestContext;
+  const { prompt, files, aspectRatio, resolution, settings: { quality } } = requestContext;
   const resolvedAspectRatio = resolveXaiAspectRatio(aspectRatio);
   const resolvedResolution = resolveXaiResolution(resolution);
 
@@ -1066,7 +1112,7 @@ async function generateWithXaiImageModel(modelId, modelConfigMeta, requestContex
     label: 'requested',
     aspectRatio: resolvedAspectRatio,
     resolution: resolvedResolution,
-    quality: 'medium',
+    quality,
     inputImages: files ? files.length : 0
   });
 
@@ -1078,7 +1124,8 @@ async function generateWithXaiImageModel(modelId, modelConfigMeta, requestContex
       prompt,
       files,
       aspectRatio,
-      resolution
+      resolution,
+      quality
     });
 
     Object.assign(modelResult, await saveImageBuffer(
@@ -1238,7 +1285,7 @@ async function generateWithBflImageModel(modelId, modelConfigMeta, requestContex
   const modelResult = createImageModelResult(modelId, modelConfigMeta);
   try {
     const { prompt, files, selectedModels, aspectRatio, resolution, bflSizeMode, bflWidth, bflHeight } = requestContext;
-    const resolvedSize = resolveBflImageSize({
+    const resolvedSize = modelConfigMeta.mode ? { mode: 'aspect' } : resolveBflImageSize({
       selectedModels,
       aspectRatio,
       resolution,
@@ -1252,17 +1299,21 @@ async function generateWithBflImageModel(modelId, modelConfigMeta, requestContex
       safety_tolerance: 2,
       output_format: outputFormat
     };
-    if (resolvedSize.width && resolvedSize.height) {
+    if (modelConfigMeta.mode) {
+      Object.assign(payload, { mode: modelConfigMeta.mode, aspect_ratio: aspectRatio, resolution: resolution.toLowerCase(), grounding: 'off' });
+      if (files.length) payload.images = files.map(file => fs.readFileSync(file.path).toString('base64'));
+    } else if (resolvedSize.width && resolvedSize.height) {
       payload.width = resolvedSize.width;
       payload.height = resolvedSize.height;
     }
-    appendBflInputImages(payload, files, modelConfigMeta.maxInputImages || BFL_MAX_INPUT_IMAGES);
+    if (!modelConfigMeta.mode) appendBflInputImages(payload, files, modelConfigMeta.maxInputImages || BFL_MAX_INPUT_IMAGES);
 
     modelResult.debug.attempts.push({
       label: 'requested',
       width: resolvedSize.width,
       height: resolvedSize.height,
       sizeMode: resolvedSize.mode,
+      ...(modelConfigMeta.mode && { mode: modelConfigMeta.mode, aspectRatio, resolution }),
       inputImages: files ? files.length : 0,
       outputFormat
     });
@@ -1404,7 +1455,7 @@ async function generateWithGeminiImageModel(modelId, modelConfigMeta, requestCon
 }
 
 async function generateWithNanoBananaExport(modelId, modelConfig, context) {
-  const { parts, aspectRatio, resolution, outputFormat } = context;
+  const { parts, aspectRatio, resolution, outputFormat, settings: { thinkingLevel } } = context;
   const result = createImageModelResult(modelId, modelConfig);
   const layered = outputFormat === 'layered-svg';
   const transparent = outputFormat === 'transparent-png';
@@ -1425,7 +1476,10 @@ async function generateWithNanoBananaExport(modelId, modelConfig, context) {
         : { type: 'image', mime_type: part.inlineData.mimeType, data: part.inlineData.data }),
       response_modalities: ['text', 'image'],
       response_format: responseFormat,
-      ...(layered && { generation_config: { image_config: { task: 'svg_layering' } } }),
+      ...((layered || thinkingLevel) && { generation_config: {
+        ...(layered && { image_config: { task: 'svg_layering' } }),
+        ...(thinkingLevel && { thinking_level: thinkingLevel })
+      } }),
       store: false
     }),
     signal: AbortSignal.timeout(300_000)
@@ -1457,7 +1511,7 @@ async function generateWithNanoBananaExport(modelId, modelConfig, context) {
 
 async function generateWithSelectedImageModel(modelId, requestContext) {
   const modelConfigMeta = IMAGE_MODEL_CONFIGS[modelId];
-  if (modelId === NANO_BANANA_3 && (requestContext.outputFormat !== 'standard' || requestContext.resolution === '8K')) {
+  if (modelId === NANO_BANANA_3 && (requestContext.outputFormat !== 'standard' || requestContext.resolution === '8K' || requestContext.settings.thinkingLevel)) {
     return generateWithNanoBananaExport(modelId, modelConfigMeta, requestContext);
   }
   if (modelConfigMeta.provider === 'openai') {
@@ -1502,8 +1556,29 @@ function imageCatalogue({ includeUnlisted = false } = {}) {
     .filter(([, config]) => includeUnlisted || config.listed !== false)
     .map(([id, { listed, ...config }]) => ({
       id, ...config, connected: Boolean(readEnv(keys[config.provider])),
-      supportsExactSize: Boolean(config.supportsExactSize || config.provider === 'bfl')
+      supportsExactSize: Boolean(config.supportsExactSize)
     }));
+}
+
+function validateImageModelSettings(rawSettings, selectedModels) {
+  const requested = typeof rawSettings === 'string' ? JSON.parse(rawSettings) : rawSettings;
+  if (!requested || typeof requested !== 'object' || Array.isArray(requested)) {
+    throw new Error('Modellinnstillinger må sendes som et objekt.');
+  }
+  const settings = Object.fromEntries(selectedModels.map(id => [id, { ...IMAGE_MODEL_CONFIGS[id].defaultSettings }]));
+  for (const [id, options] of Object.entries(requested)) {
+    if (!selectedModels.includes(id) || !options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new Error('Oppgi innstillinger for valgte modeller.');
+    }
+    const config = IMAGE_MODEL_CONFIGS[id];
+    for (const [key, value] of Object.entries(options)) {
+      if (!Object.hasOwn(config.settings || {}, key) || !config.settings[key].includes(value)) {
+        throw new Error(`Ugyldig verdi for ${key} på ${config.label}.`);
+      }
+      settings[id][key] = value;
+    }
+  }
+  return settings;
 }
 
 function validateImageRequest(body, files, { describeFormats = false } = {}) {
@@ -1512,6 +1587,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
     aspectRatio = '16:9',
     resolution = DEFAULT_IMAGE_RESOLUTION,
     outputFormat = 'standard',
+    modelSettings: requestedSettings = {},
     openaiSizeMode = OPENAI_DEFAULT_SIZE_MODE,
     openaiWidth,
     openaiHeight,
@@ -1533,6 +1609,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
   if (selectedModels.length === 0) {
     throw new Error(`Ingen gyldige modeller valgt. Tillatte modeller: ${Object.keys(IMAGE_MODEL_CONFIGS).join(', ')}`);
   }
+  const modelSettings = validateImageModelSettings(requestedSettings, selectedModels);
   const bananaConfig = IMAGE_MODEL_CONFIGS[NANO_BANANA_3];
   if (!bananaConfig.resolutions.includes(resolution) || !bananaConfig.outputFormats.includes(outputFormat)) {
     throw new Error('Velg en gyldig oppløsning og et gyldig bildeformat.');
@@ -1572,12 +1649,12 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
 
   const formats = [];
   for (const model of selectedModels) {
-    const { provider } = IMAGE_MODEL_CONFIGS[model];
+    const { provider, mode } = IMAGE_MODEL_CONFIGS[model];
     if (provider === 'openai') {
       const { size } = resolveOpenAIImageSize({ selectedModels, aspectRatio, resolution, openaiSizeMode, openaiWidth, openaiHeight });
       const [width, height] = size.split('x').map(Number);
       formats.push({ model, width, height });
-    } else if (provider === 'bfl') {
+    } else if (provider === 'bfl' && !mode) {
       const { width, height } = resolveBflImageSize({ selectedModels, aspectRatio, resolution, bflSizeMode, bflWidth, bflHeight });
       formats.push({ model, width, height });
     } else if (describeFormats && provider === 'xai') {
@@ -1587,7 +1664,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
     }
   }
 
-  return { prompt, aspectRatio, resolution, outputFormat, openaiSizeMode, openaiWidth, openaiHeight,
+  return { prompt, aspectRatio, resolution, outputFormat, modelSettings, openaiSizeMode, openaiWidth, openaiHeight,
     bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
     selectedModels, inputFiles, logoFile, formats };
 }
@@ -1602,7 +1679,7 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
       return { status: 400, data: { error: error.message } };
     }
     const {
-      prompt, aspectRatio, resolution, outputFormat, openaiSizeMode, openaiWidth, openaiHeight,
+      prompt, aspectRatio, resolution, outputFormat, modelSettings, openaiSizeMode, openaiWidth, openaiHeight,
       bflSizeMode, bflWidth, bflHeight, useGoogleSearch, useIntuvioBrandGuidelines, intuvioLogo,
       selectedModels, inputFiles, logoFile
     } = validated;
@@ -1657,6 +1734,7 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
       aspectRatio,
       resolution,
       outputFormat,
+      settings: modelSettings[selectedModel],
       openaiSizeMode,
       openaiWidth,
       openaiHeight,
@@ -1669,10 +1747,10 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
     }));
     const settledModelResults = await Promise.allSettled(modelPromises);
     const modelResults = settledModelResults.map((settledResult, index) => {
-      if (settledResult.status === 'fulfilled') {
-        return settledResult.value;
-      }
-      return createUnhandledModelErrorResult(selectedModels[index], settledResult.reason);
+      const id = selectedModels[index];
+      const result = settledResult.status === 'fulfilled'
+        ? settledResult.value : createUnhandledModelErrorResult(id, settledResult.reason);
+      return { ...result, settings: modelSettings[id] };
     });
 
     const hasAnySuccess = modelResults.some((item) => item.image || item.text);

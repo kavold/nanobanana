@@ -104,6 +104,16 @@ test('real image route runs through authenticated MCP with isolated files, quote
   assert.deepEqual(legacyQuote.models, legacyGemini);
   const defaultQuote = (await call('prepare_image', { prompt: 'Lilla kvadrat', aspectRatio: '1:1' })).structuredContent;
   assert.deepEqual(defaultQuote.models, ['gpt-image-2.5-sunburst']);
+  const sunburst = 'gpt-image-2.6-sunburst';
+  const fluxModes = ['flux-3.1-image-fast', 'flux-3.1-image-quality'];
+  assert.deepEqual(catalogue.models.filter(model => fluxModes.includes(model.id)).map(model => model.mode), ['fast', 'quality']);
+  assert.ok(catalogue.models.find(model => model.id === sunburst).settings.quality.includes('max'));
+  const comparisonSettings = { [sunburst]: { quality: 'max', complexity: 'low' } };
+  const configuredQuote = (await call('prepare_image', {
+    prompt: 'Lilla kvadrat', aspectRatio: '1:1', models: [sunburst, ...fluxModes], modelSettings: comparisonSettings
+  })).structuredContent;
+  assert.equal(configuredQuote.modelRuns, 3);
+  assert.deepEqual(configuredQuote.modelSettings[sunburst], comparisonSettings[sunburst]);
   const upload = (await call('upload_link', { kind: 'image' })).structuredContent;
   const uploadPath = new URL(upload.url).pathname;
   const form = new FormData();

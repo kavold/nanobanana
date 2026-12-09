@@ -69,7 +69,7 @@ test('image generation uses selected model capabilities and reports provider fai
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const serverBase = `http://${req.headers.host}`;
-    const responseBody = req.url === '/flux-2-max'
+    const responseBody = ['/flux-2-max', '/flux-3.1-image'].includes(req.url)
       ? { polling_url: `${serverBase}/poll` }
       : req.url === '/poll'
         ? { status: 'Ready', result: { sample: `${serverBase}/sample` } }
@@ -309,5 +309,58 @@ test('image generation uses selected model capabilities and reports provider fai
   for (const result of legacy.data.results) {
     assert.ok(result.image);
     t.after(() => fs.rmSync(path.join(__dirname, '..', 'public', result.image.replace(/^\//, '')), { force: true }));
+  }
+
+  openaiBlocked = false;
+  const sunburst = 'gpt-image-2.6-sunburst';
+  const flare = 'gpt-image-2.6-flare';
+  const fast = 'flux-3.1-image-fast';
+  const quality = 'flux-3.1-image-quality';
+  const grok = 'grok-imagine-image-2.0';
+  const beforeInvalidSettings = upstreamRequests.length;
+  const invalid = await generate({ models: 'gpt-image-2', modelSettings: JSON.stringify({ 'gpt-image-2': { quality: 'max' } }) });
+  assert.equal(invalid.response.status, 400);
+  assert.equal(upstreamRequests.length, beforeInvalidSettings);
+
+  const modelSettings = {
+    [sunburst]: { quality: 'max', complexity: 'high' },
+    [flare]: { quality: 'low', complexity: 'low' },
+    [grok]: { quality: 'low' },
+    [banana]: { thinkingLevel: 'minimal' }
+  };
+  const comparisonModels = [sunburst, flare, fast, quality, grok, banana];
+  for (const withReferences of [false, true]) {
+    const firstRequest = upstreamRequests.length;
+    const configured = await generate({ models: comparisonModels, resolution: '2K', aspectRatio: '1:1',
+      modelSettings: JSON.stringify(modelSettings) }, withReferences);
+    assert.equal(configured.response.status, 200);
+    assert.deepEqual(configured.data.results.map(result => result.model), comparisonModels);
+    for (const result of configured.data.results) {
+      assert.ok(result.image);
+      assert.deepEqual(result.settings, modelSettings[result.model] || {});
+      t.after(() => fs.rmSync(path.join(__dirname, '..', 'public', result.image.replace(/^\//, '')), { force: true }));
+    }
+    const requests = upstreamRequests.slice(firstRequest);
+    const fluxRequests = requests.filter(request => request.path === '/flux-3.1-image');
+    assert.deepEqual(fluxRequests.map(request => request.body.mode).sort(), ['fast', 'quality']);
+    for (const { body } of fluxRequests) {
+      assert.equal(body.resolution, '2k');
+      assert.equal(body.aspect_ratio, '1:1');
+      assert.equal(body.input_image, undefined);
+      assert.equal(body.images?.length || 0, withReferences ? 1 : 0);
+    }
+    assert.equal(requests.find(request => request.path === '/v1beta/interactions').body.generation_config.thinking_level, 'minimal');
+    assert.equal(requests.find(request => request.body?.model === grok).body.quality, 'low');
+    for (const id of [sunburst, flare]) {
+      if (withReferences) {
+        const request = requests.find(item => item.path === '/images/edits' && typeof item.body === 'string' && item.body.includes(id));
+        assert.ok(request.body.includes(`name="quality"\r\n\r\n${modelSettings[id].quality}\r\n`));
+        assert.ok(request.body.includes(`name="complexity"\r\n\r\n${modelSettings[id].complexity}\r\n`));
+      } else {
+        const { body } = requests.find(request => request.body?.model === id);
+        assert.equal(body.quality, modelSettings[id].quality);
+        assert.equal(body.complexity, modelSettings[id].complexity);
+      }
+    }
   }
 });
