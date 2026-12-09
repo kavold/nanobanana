@@ -457,7 +457,7 @@ const BFL_POLL_TIMEOUT_MS = readEnvNumber('BFL_POLL_TIMEOUT_SECONDS', 120) * 100
 const NANO_BANANA_3 = 'gemini-nano-banana-3';
 const IMAGE_MODEL_CONFIGS = {
   [NANO_BANANA_3]: {
-    label: 'Nano Banana 3',
+    label: 'Gemini Nano Banana 3',
     provider: 'google',
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
@@ -1534,7 +1534,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
   }
   if ((resolution === '8K' || outputFormat !== 'standard') &&
       (selectedModels.length !== 1 || selectedModels[0] !== NANO_BANANA_3)) {
-    throw new Error('Velg bare Nano Banana 3 for 8K, gjennomsiktig PNG eller redigerbar SVG.');
+    throw new Error('Velg bare Gemini Nano Banana 3 for 8K, gjennomsiktig PNG eller redigerbar SVG.');
   }
 
   const logoFile = useIntuvioLogo === 'true' ? getIntuvioLogoFile(intuvioLogo) : null;

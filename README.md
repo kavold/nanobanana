@@ -253,7 +253,7 @@ nytt forsøk etter tidsavbrudd. Bilde- og videostatus viser målte dimensjoner
 og om sideforholdet stemmer. Eksakte pikselmål kontrolleres for modeller som
 støtter det. En fil-ID kan gjenbrukes som referanse, for eksempel fra bilde til video.
 
-Velg Nano Banana 3 alene for 8K, PNG med alfakanal eller redigerbar SVG med PNG-forhåndsvisning.
+Velg Gemini Nano Banana 3 alene for 8K, PNG med alfakanal eller redigerbar SVG med PNG-forhåndsvisning.
 I MCP brukes `resolution: "8K"` eller `outputFormat: "transparent-png"` / `"layered-svg"`.
 For SVG leveres `svgAssetId` i tillegg til PNG-ens `assetId`. Begge kan lastes ned med
 `studio_download_link`. SVG kan faktureres per generert rasterlag.
