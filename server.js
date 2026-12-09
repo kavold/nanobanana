@@ -467,12 +467,14 @@ const IMAGE_MODEL_CONFIGS = {
   'gemini-3.1-flash-image': {
     label: 'Gemini 3.1 Flash Image',
     provider: 'google',
+    listed: false,
     supportsAspectRatio: true,
     supportsGoogleSearch: false
   },
   'gemini-3.1-flash-lite-image': {
     label: 'Gemini 3.1 Flash Lite Image',
     provider: 'google',
+    listed: false,
     supportsAspectRatio: true,
     supportsGoogleSearch: false,
     maxResolution: '1K'
@@ -480,6 +482,7 @@ const IMAGE_MODEL_CONFIGS = {
   'gemini-3-pro-image': {
     label: 'Gemini 3 Pro Image',
     provider: 'google',
+    listed: false,
     supportsAspectRatio: true,
     supportsGoogleSearch: false
   },
@@ -1493,12 +1496,14 @@ function cleanupUploadedFiles(files) {
   });
 }
 
-function imageCatalogue() {
+function imageCatalogue({ includeUnlisted = false } = {}) {
   const keys = { google: 'GOOGLE_API_KEY', openai: 'OPENAI_API_KEY', xai: 'XAI_API_KEY', bfl: 'BFL_API_KEY' };
-  return Object.entries(IMAGE_MODEL_CONFIGS).map(([id, config]) => ({
-    id, ...config, connected: Boolean(readEnv(keys[config.provider])),
-    supportsExactSize: Boolean(config.supportsExactSize || config.provider === 'bfl')
-  }));
+  return Object.entries(IMAGE_MODEL_CONFIGS)
+    .filter(([, config]) => includeUnlisted || config.listed !== false)
+    .map(([id, { listed, ...config }]) => ({
+      id, ...config, connected: Boolean(readEnv(keys[config.provider])),
+      supportsExactSize: Boolean(config.supportsExactSize || config.provider === 'bfl')
+    }));
 }
 
 function validateImageRequest(body, files, { describeFormats = false } = {}) {

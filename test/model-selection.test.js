@@ -300,4 +300,14 @@ test('image generation uses selected model capabilities and reports provider fai
   const download = await fetch(svgUrl, { headers: { Cookie: cookie } });
   assert.match(download.headers.get('content-disposition'), /^attachment/);
   assert.equal(await download.text(), svg);
+
+  geminiFailure = undefined;
+  const legacyGemini = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'];
+  const legacy = await generate({ models: legacyGemini, resolution: '1K' });
+  assert.equal(legacy.response.status, 200);
+  assert.deepEqual(legacy.data.results.map(result => result.model), legacyGemini);
+  for (const result of legacy.data.results) {
+    assert.ok(result.image);
+    t.after(() => fs.rmSync(path.join(__dirname, '..', 'public', result.image.replace(/^\//, '')), { force: true }));
+  }
 });

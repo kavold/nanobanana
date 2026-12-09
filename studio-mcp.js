@@ -359,9 +359,9 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       }
       if (!body.prompt || !body.aspectRatio) throw new Error('Oppgi motiv og ønsket sideforhold.');
       models = [...new Set(models || [defaultImageModel])];
-      const available = imageCatalogue();
+      const available = imageCatalogue({ includeUnlisted: true });
       const chosen = models.map(id => available.find(model => model.id === id && model.connected));
-      if (chosen.some(model => !model)) throw new Error('Velg modeller som finnes i katalogen og har leverandørtilgang.');
+      if (chosen.some(model => !model)) throw new Error('Velg gyldige modell-ID-er med leverandørtilgang.');
       if (exact) {
         if (chosen.length !== 1 || !chosen[0].supportsExactSize) throw new Error('Velg én modell som støtter eksakt pikselstørrelse.');
         if (!formatMatches(exact.width, exact.height, body.aspectRatio)) throw new Error('Pikselstørrelsen passer ikke valgt sideforhold.');

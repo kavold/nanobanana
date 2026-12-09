@@ -17,9 +17,6 @@ Node.js/Express-app for bildegenerering og bilderedigering med Gemini, GPT Image
 - Eksakt pixelstorrelse for GPT Image-modeller nar en av dem brukes alene
 - Modellvalg per request:
   - `gemini-nano-banana-3`
-  - `gemini-3.1-flash-image`
-  - `gemini-3.1-flash-lite-image` (kun 1K)
-  - `gemini-3-pro-image`
   - `gpt-image-2.5-sunburst` (standard)
   - `gpt-image-2.5-flare`
   - `gpt-image-2`
@@ -257,6 +254,9 @@ Velg Gemini Nano Banana 3 alene for 8K, PNG med alfakanal eller redigerbar SVG m
 I MCP brukes `resolution: "8K"` eller `outputFormat: "transparent-png"` / `"layered-svg"`.
 For SVG leveres `svgAssetId` i tillegg til PNG-ens `assetId`. Begge kan lastes ned med
 `studio_download_link`. SVG kan faktureres per generert rasterlag.
+
+Eksisterende kall kan fortsatt angi `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`
+(kun 1K) og `gemini-3-pro-image` direkte i `models`, både via MCP og `/generate`.
 
 Du kan få en engangslenke til opplasting av referansefiler. Lim fil-ID-en
 siden viser inn i chatten. Opplastingslenken varer i 15 minutter, og

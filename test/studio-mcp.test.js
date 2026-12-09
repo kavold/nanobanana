@@ -96,6 +96,12 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const { image: catalogue } = (await call('catalogue', { kind: 'image' })).structuredContent;
   assert.ok(catalogue.models.some(model => model.connected));
   assert.equal(catalogue.defaultModel, 'gpt-image-2.5-sunburst');
+  const legacyGemini = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'];
+  assert.deepEqual(catalogue.models.filter(model => model.provider === 'google').map(model => model.id), ['gemini-nano-banana-3']);
+  const legacyQuote = (await call('prepare_image', {
+    prompt: 'Lilla kvadrat', aspectRatio: '1:1', resolution: '1K', models: legacyGemini
+  })).structuredContent;
+  assert.deepEqual(legacyQuote.models, legacyGemini);
   const defaultQuote = (await call('prepare_image', { prompt: 'Lilla kvadrat', aspectRatio: '1:1' })).structuredContent;
   assert.deepEqual(defaultQuote.models, ['gpt-image-2.5-sunburst']);
   const upload = (await call('upload_link', { kind: 'image' })).structuredContent;

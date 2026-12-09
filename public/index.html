@@ -619,27 +619,6 @@
                         </span>
                     </label>
                     <label class="model-option">
-                        <input type="checkbox" name="models" value="gemini-3.1-flash-image">
-                        <span>
-                            <strong>Gemini 3.1 Flash Image</strong>
-                            <small>Raskt valg for ideer, utkast og flere varianter når du vil prøve deg frem.</small>
-                        </span>
-                    </label>
-                    <label class="model-option">
-                        <input type="checkbox" name="models" value="gemini-3.1-flash-lite-image">
-                        <span>
-                            <strong>Gemini 3.1 Flash Lite Image</strong>
-                            <small>Rimelig og raskt valg. Støtter bare 1K-oppløsning.</small>
-                        </span>
-                    </label>
-                    <label class="model-option">
-                        <input type="checkbox" name="models" value="gemini-3-pro-image">
-                        <span>
-                            <strong>Gemini 3 Pro Image</strong>
-                            <small>Bruk denne når kvalitet, detaljer og et mer gjennomarbeidet uttrykk er viktigst.</small>
-                        </span>
-                    </label>
-                    <label class="model-option">
                         <input type="checkbox" name="models" value="gpt-image-2.5-sunburst" checked>
                         <span>
                             <strong>GPT Image 2.5 Sunburst</strong>
@@ -990,7 +969,6 @@
         }
 
         const OPENAI_IMAGE_MODELS = new Set(['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2']);
-        const GEMINI_FLASH_LITE_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
         const GROK_IMAGINE_IMAGE_MODEL = 'grok-imagine-image-2.0';
         const FLUX_2_MAX_MODEL = 'flux-2-max';
         const OPENAI_MIN_IMAGE_PIXELS = 655360;
@@ -1121,7 +1099,6 @@
             const hasGrokImagine = selectedModels.includes(GROK_IMAGINE_IMAGE_MODEL);
             const hasFlux2Max = selectedModels.includes(FLUX_2_MAX_MODEL);
             const hasGemini = selectedModels.some((model) => model.startsWith('gemini-'));
-            const hasGeminiFlashLite = selectedModels.includes(GEMINI_FLASH_LITE_IMAGE_MODEL);
             const maxImages = getMaxInputImages();
             const openaiSizeMode = document.getElementById('openaiSizeMode').value;
             const bflSizeMode = document.getElementById('bflSizeMode').value;
@@ -1144,12 +1121,7 @@
             bflWidthInput.disabled = !showBflExactSizeFields;
             bflHeightInput.disabled = !showBflExactSizeFields;
             const resolutionSelect = document.getElementById('resolution');
-            for (const option of resolutionSelect.options) {
-                option.disabled = (hasGeminiFlashLite && option.value !== '1K') || (option.value === '8K' && !onlyNanoBanana3);
-            }
-            if (hasGeminiFlashLite) {
-                resolutionSelect.value = '1K';
-            }
+            resolutionSelect.querySelector('option[value="8K"]').disabled = !onlyNanoBanana3;
             if (!onlyNanoBanana3 && resolutionSelect.value === '8K') resolutionSelect.value = '4K';
             document.getElementById('bananaFormatGroup').hidden = !onlyNanoBanana3;
             const format = document.getElementById('bananaOutputFormat');
