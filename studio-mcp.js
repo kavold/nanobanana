@@ -29,7 +29,7 @@ function parseAccounts(value) {
   const accounts = z.array(z.strictObject({
     id: z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/),
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
-    imagesPerDay: z.number().int().min(0).max(100).default(10),
+    imagesPerDay: z.number().int().min(0).max(100).nullable().default(10),
     videoUsdPerDay: z.number().min(0).max(100).default(3)
   })).max(30).safeParse(parsed);
   if (!accounts.success) throw new Error('Ugyldig MCP_ACCOUNTS_JSON. Se README.');
@@ -432,7 +432,9 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       if (!quote || quote.owner !== owner || quote.expires < Date.now()) throw new Error('Forhåndsvisningen finnes ikke eller har utløpt.');
       if (quote.kind === 'image') {
         if (runningImages.size >= 2) throw new Error('To bildejobber kjører allerede. Prøv igjen om litt.');
-        if (countImages(owner) + quote.models.length > account.imagesPerDay) throw new Error('Dagskvoten for bilder er brukt opp.');
+        if (account.imagesPerDay !== null && countImages(owner) + quote.models.length > account.imagesPerDay) {
+          throw new Error('Dagskvoten for bilder er brukt opp.');
+        }
         runImage(owner, id, quote).catch(() => console.error('Kunne ikke lagre status for MCP-bildejobb.'));
         return status(id) || { id, status: 'attention', message: 'Kunne ikke lagre jobben. Ingen modell ble startet.' };
       }

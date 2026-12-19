@@ -17,7 +17,7 @@ const alice = randomBytes(32).toString('hex');
 const bob = randomBytes(32).toString('hex');
 const accounts = JSON.stringify([
   { id: 'alice', key: alice, imagesPerDay: 1 },
-  { id: 'bob', key: bob, videoUsdPerDay: 0 }
+  { id: 'bob', key: bob, imagesPerDay: null, videoUsdPerDay: 0 }
 ].map(({ key, ...account }) => ({ ...account, sha256: createHash('sha256').update(key).digest('hex') })));
 
 async function listen(t, handler) {
@@ -95,6 +95,8 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const other = await connect(t, base, { Authorization: `Bearer ${bob}` });
   const { image: catalogue } = (await call('catalogue', { kind: 'image' })).structuredContent;
   assert.ok(catalogue.models.some(model => model.connected));
+  assert.equal(catalogue.imagesPerDay, 1);
+  assert.equal((await other('catalogue', { kind: 'image' })).structuredContent.image.imagesPerDay, null);
   assert.equal(catalogue.defaultModel, 'gpt-image-2.5-sunburst');
   const legacyGemini = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'];
   assert.deepEqual(catalogue.models.filter(model => model.provider === 'google').map(model => model.id), ['gemini-nano-banana-3']);

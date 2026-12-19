@@ -219,7 +219,8 @@ som legges inn én gang i klienten og varer til den trekkes tilbake.
    Railway, eller i lokal `.env`. En tom liste skrur av MCP. Standardgrensene
    er ti modellkjøringer for bilder og 3 USD i videoreservasjon per person per
    UTC-døgn. Sett `imagesPerDay` og `videoUsdPerDay` på den enkelte kontoen.
-   Sett en grense til 0 for å sperre den typen generering.
+   Sett en grense til 0 for å sperre den typen generering. Sett `imagesPerDay` til
+   `null` for å bruke den felles bildekvoten uten en personlig døgnkvote.
 3. Sett `MCP_PUBLIC_URL` til appens HTTPS-opprinnelse, uten `/mcp`. For lokal
    testing kan den stå tom. Da bruker lenkene localhost og appens port.
 4. Start appen på nytt etter konfigurasjonsendringer. Fjern kontoobjektet eller
