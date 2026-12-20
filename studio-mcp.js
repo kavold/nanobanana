@@ -275,7 +275,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     const scratch = path.join(tempDir, id);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     saveJson(file, job);
-    runningImages.set(id, { models: job.models, batch: budgetReserved });
+    runningImages.set(id, { models: job.models, parallel: owner === imageBatchAccount });
     try {
       fs.mkdirSync(scratch, { mode: 0o700 });
       const files = [];
@@ -335,12 +335,13 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     return { id, kind: 'image_batch', status, modelRuns: saved.modelRuns, jobs };
   }
 
-  function checkImageCapacity(account, modelRuns, batch) {
+  function checkImageCapacity(account, modelRuns) {
     const active = [...runningImages.values()];
-    if (!batch && active.filter(job => !job.batch).length >= 2) {
+    const parallel = account.id === imageBatchAccount;
+    if (!parallel && active.filter(job => !job.parallel).length >= 2) {
       throw new Error('To enkeltjobber kjører allerede. Prøv igjen om litt.');
     }
-    if ((batch || active.some(job => job.batch)) &&
+    if ((parallel || active.some(job => job.parallel)) &&
         active.reduce((sum, job) => sum + job.models, 0) + modelRuns > MAX_BATCH_RUNS) {
       throw new Error('Det er ikke plass til hele bestillingen akkurat nå. Prøv samme ID igjen når aktive jobber er ferdige.');
     }
@@ -351,7 +352,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
 
   function startImageBatch(account, id, quote) {
     const owner = account.id;
-    checkImageCapacity(account, quote.modelRuns, true);
+    checkImageCapacity(account, quote.modelRuns);
     for (const item of quote.jobs) imageSources(owner, item.ids);
     const file = batchFile(owner, id);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -391,7 +392,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     }, readOnly, ({ kind, videoTask } = {}) => {
       const catalogue = {};
       if (kind !== 'video') catalogue.image = { models: imageCatalogue(), defaultModel: defaultImageModel, aspectRatios, imagesPerDay: account.imagesPerDay,
-        ...(batchEnabled ? { maxBatchModelRuns: MAX_BATCH_RUNS } : {}),
+        ...(batchEnabled ? { maxBatchModelRuns: MAX_BATCH_RUNS, maxParallelModelRuns: MAX_BATCH_RUNS } : {}),
         logos: ['wordmark-color', 'wordmark-white', 'mark-color', 'mark-white'] };
       if (kind !== 'image') {
         const video = videoStudio.catalogue();
@@ -548,7 +549,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
       if (!quote || quote.owner !== owner || quote.expires < Date.now()) throw new Error('Forhåndsvisningen finnes ikke eller har utløpt.');
       if (quote.kind === 'image_batch') return startImageBatch(account, id, quote);
       if (quote.kind === 'image') {
-        checkImageCapacity(account, quote.models.length, false);
+        checkImageCapacity(account, quote.models.length);
         runImage(owner, id, quote).catch(() => console.error('Kunne ikke lagre status for MCP-bildejobb.'));
         return status(id) || { id, status: 'attention', message: 'Kunne ikke lagre jobben. Ingen modell ble startet.' };
       }

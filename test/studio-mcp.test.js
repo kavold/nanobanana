@@ -56,18 +56,28 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: 'purple' } }).png().toBuffer();
   let paidCalls = 0;
   let batchCalls = 0;
+  let individualCalls = 0;
   let releaseBatch;
   const batchGate = new Promise(resolve => { releaseBatch = resolve; });
   t.after(releaseBatch);
+  let releaseIndividuals;
+  const individualGate = new Promise(resolve => { releaseIndividuals = resolve; });
+  t.after(releaseIndividuals);
   const upstream = await listen(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
     res.setHeader('content-type', 'application/json');
     if (req.url === '/images/generations') {
-      assert.match(JSON.parse(body).prompt, /Batchmotiv/);
-      batchCalls++;
-      await batchGate;
+      const { prompt } = JSON.parse(body);
+      if (prompt.startsWith('Enkeltmotiv')) {
+        individualCalls++;
+        await individualGate;
+      } else {
+        assert.match(prompt, /Batchmotiv/);
+        batchCalls++;
+        await batchGate;
+      }
       return res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
     }
     if (req.url === '/images/edits') {
@@ -92,7 +102,7 @@ test('real image route runs through authenticated MCP with isolated files, quote
   Object.assign(process.env, {
     BASIC_AUTH_USERNAME: 'studio', BASIC_AUTH_PASSWORD: 'example',
     STUDIO_DATA_DIR: temporaryDirectory(t), MCP_ACCOUNTS_JSON: accounts, MCP_PUBLIC_URL: '',
-    MCP_IMAGE_BATCH_ACCOUNT_ID: 'bob', GENERATE_MAX_PER_HOUR: '22',
+    MCP_IMAGE_BATCH_ACCOUNT_ID: 'bob', GENERATE_MAX_PER_HOUR: '25',
     GOOGLE_API_KEY: 'mock', OPENAI_API_KEY: 'mock',
     OPENAI_API_BASE_URL: upstream, GOOGLE_API_BASE_URL: upstream
   });
@@ -111,6 +121,7 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const batchCatalogue = (await other('catalogue', { kind: 'image' })).structuredContent.image;
   assert.equal(batchCatalogue.imagesPerDay, null);
   assert.equal(batchCatalogue.maxBatchModelRuns, 20);
+  assert.equal(batchCatalogue.maxParallelModelRuns, 20);
   assert.equal(catalogue.maxBatchModelRuns, undefined);
   assert.equal(catalogue.defaultModel, 'gpt-image-2.5-sunburst');
   const legacyGemini = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'];
@@ -224,6 +235,19 @@ test('real image route runs through authenticated MCP with isolated files, quote
   assert.equal(await svg.text(), '<svg/>');
 
   const defaults = { models: ['gpt-image-2.5-sunburst'], aspectRatio: '1:1' };
+  const individualQuotes = await Promise.all([1, 2, 3].map(number =>
+    other('prepare_image', { ...defaults, prompt: `Enkeltmotiv ${number}` })));
+  const individualIds = individualQuotes.map(quote => quote.structuredContent.id);
+  try {
+    const individualStarts = await Promise.all(individualIds.map(id => other('start', { id, confirmed: true })));
+    assert.ok(individualStarts.every(result => result.structuredContent.status === 'running'));
+    for (let i = 0; individualCalls < 3 && i < 100; i++) await sleep(25);
+    assert.equal(individualCalls, 3);
+  } finally {
+    releaseIndividuals();
+  }
+  await Promise.all(individualIds.map(id => waitForCompletion(other, id)));
+
   const items = Array.from({ length: 20 }, (_, i) => ({ prompt: `Batchmotiv ${i + 1}`, title: `Motiv ${i + 1}` }));
   assert.equal((await call('prepare_image_batch', { defaults, items })).isError, true);
   assert.equal((await other('prepare_image_batch', { defaults, items: [...items, items[0]] })).isError, true);
