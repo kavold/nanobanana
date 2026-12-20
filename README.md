@@ -256,6 +256,15 @@ nytt forsøk etter tidsavbrudd. Bilde- og videostatus viser målte dimensjoner
 og om sideforholdet stemmer. Eksakte pikselmål kontrolleres for modeller som
 støtter det. En fil-ID kan gjenbrukes som referanse, for eksempel fra bilde til video.
 
+Sett `MCP_IMAGE_BATCH_ACCOUNT_ID` til én eksisterende MCP-person-ID for å
+aktivere `studio_prepare_image_batch` på den kontoen. Send inntil 20 motiver
+i `items`, med modell og format som felles `defaults` eller per motiv. Hver
+valgt modell per motiv teller som én av maksimalt 20 modellkjøringer. Vis
+antall og prisanslag før du starter med én bekreftelse på batch-ID-en. Hvis
+det ikke er plass til hele bestillingen samtidig, kan du prøve samme ID igjen
+når aktive jobber er ferdige. Batchstatus viser resultatene per motiv. Hent
+nedlastingslenkene med `studio_download_link` og listen `assetIds`.
+
 Velg Gemini Nano Banana 3 alene for 8K, PNG med alfakanal eller redigerbar SVG med PNG-forhåndsvisning.
 I MCP brukes `resolution: "8K"` eller `outputFormat: "transparent-png"` / `"layered-svg"`.
 For SVG leveres `svgAssetId` i tillegg til PNG-ens `assetId`. Begge kan lastes ned med

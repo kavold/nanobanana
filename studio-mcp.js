@@ -13,6 +13,7 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
 const MB = 1024 * 1024;
+const MAX_BATCH_RUNS = 20;
 const ID = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const jobId = z.string().regex(new RegExp(`^${ID}$`));
 const assetId = z.string().regex(new RegExp(`^${ID}(?::(?:[0-9]|1[0-3])(?::svg)?)?$`));
@@ -56,7 +57,7 @@ function formatMatches(width, height, ratio) {
   return Math.abs((width * h) / (height * w) - 1) <= .02;
 }
 
-function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue, defaultImageModel, directory }) {
+function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRuns, validateImageRequest, imageCatalogue, defaultImageModel, directory }) {
   const router = express.Router();
   const accounts = parseAccounts(readEnv('MCP_ACCOUNTS_JSON'));
   if (!accounts.size) {
@@ -75,11 +76,13 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
 
   const quotes = new Map();
   const grants = new Map();
-  const runningImages = new Set();
+  const runningImages = new Map();
+  const imageBatchAccount = readEnv('MCP_IMAGE_BATCH_ACCOUNT_ID');
   const videoStarts = new Set();
   const ownersDir = path.join(directory, 'owners');
   const ownerDir = owner => path.join(ownersDir, owner);
   const jobDir = (owner, id) => path.join(ownerDir(owner), 'images', id);
+  const batchFile = (owner, id) => path.join(ownerDir(owner), 'image-batches', `${id}.json`);
   const uploadsDir = owner => path.join(ownerDir(owner), 'uploads');
   const tempDir = path.join(directory, 'temp');
   fs.rmSync(tempDir, { recursive: true, force: true });
@@ -135,14 +138,21 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     return { ...asset, size, mimetype: asset.mime, originalname: path.basename(asset.path) };
   }
 
-  function createEntry(entries, owner, data, minutes) {
-    for (const [id, entry] of entries) if (entry.expires < Date.now() && !entry.busy) entries.delete(id);
-    if ([...entries.values()].filter(entry => entry.owner === owner).length >= 40) {
+  function createEntries(entries, owner, items, minutes) {
+    const now = Date.now();
+    for (const [id, entry] of entries) if (entry.expires < now && !entry.busy) entries.delete(id);
+    if ([...entries.values()].filter(entry => entry.owner === owner).length + items.length > 40) {
       throw new Error('Du har for mange aktive lenker eller forhåndsvisninger. Vent til noen utløper.');
     }
-    const id = entries === quotes ? randomUUID() : randomBytes(32).toString('hex');
-    entries.set(id, { owner, ...data, expires: Date.now() + minutes * MINUTE });
-    return id;
+    return items.map(data => {
+      const id = entries === quotes ? randomUUID() : randomBytes(32).toString('hex');
+      entries.set(id, { owner, ...data, expires: now + minutes * MINUTE });
+      return id;
+    });
+  }
+
+  function createEntry(entries, owner, data, minutes) {
+    return createEntries(entries, owner, [data], minutes)[0];
   }
 
   function getGrant(token, kind) {
@@ -248,14 +258,14 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     return { ...job, results: job.results?.map(({ filename, mime, svgFilename, ...result }) => result) };
   }
 
-  async function runImage(owner, id, quote) {
+  async function runImage(owner, id, quote, { budgetReserved = false } = {}) {
     const dir = jobDir(owner, id);
     const file = path.join(dir, 'job.json');
     const job = { id, status: 'running', createdAt: new Date().toISOString(), models: quote.models.length };
     const scratch = path.join(tempDir, id);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     saveJson(file, job);
-    runningImages.add(id);
+    runningImages.set(id, { models: job.models, batch: budgetReserved });
     try {
       fs.mkdirSync(scratch, { mode: 0o700 });
       const files = [];
@@ -264,7 +274,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
         fs.copyFileSync(source.path, copy.path, fs.constants.COPYFILE_EXCL);
         files.push(copy);
       }
-      const response = await generateImages(quote.body, files, { outputDirectory: dir });
+      const response = await generateImages(quote.body, files, { outputDirectory: dir, budgetReserved });
       job.results = await Promise.all((response.data.results || []).map(async (result, index) => {
         if (!result.image) return { model: result.model, status: result.errorCode === 'CONTENT_BLOCKED' ? 'blocked' : 'no_image' };
         const filename = path.basename(result.image);
@@ -297,11 +307,61 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     }, 0);
   }
 
+  function imageBatch(owner, id) {
+    const saved = readJson(batchFile(owner, id));
+    if (!saved) return;
+    const jobs = saved.jobs.map(({ id: childId, title }) => {
+      const child = imageJob(owner, childId);
+      return child ? { ...publicImageJob(child), title } : {
+        id: childId, title, status: 'attention',
+        message: 'Jobben ble ikke registrert. Kontroller forbruket før en ny bestilling.'
+      };
+    });
+    let status = 'failed';
+    if (jobs.some(job => job.status === 'running')) status = 'running';
+    else if (jobs.every(job => job.status === 'completed')) status = 'completed';
+    else if (jobs.some(job => job.status === 'completed')) status = 'partial';
+    else if (jobs.some(job => job.status === 'attention')) status = 'attention';
+    return { id, kind: 'image_batch', status, modelRuns: saved.modelRuns, jobs };
+  }
+
+  function checkImageCapacity(account, modelRuns, batch) {
+    const active = [...runningImages.values()];
+    if (!batch && active.filter(job => !job.batch).length >= 2) {
+      throw new Error('To enkeltjobber kjører allerede. Prøv igjen om litt.');
+    }
+    if ((batch || active.some(job => job.batch)) &&
+        active.reduce((sum, job) => sum + job.models, 0) + modelRuns > MAX_BATCH_RUNS) {
+      throw new Error('Det er ikke plass til hele bestillingen akkurat nå. Prøv samme ID igjen når aktive jobber er ferdige.');
+    }
+    if (account.imagesPerDay !== null && countImages(account.id) + modelRuns > account.imagesPerDay) {
+      throw new Error('Dagskvoten for bilder er brukt opp.');
+    }
+  }
+
+  function startImageBatch(account, id, quote) {
+    const owner = account.id;
+    checkImageCapacity(account, quote.modelRuns, true);
+    for (const item of quote.jobs) imageSources(owner, item.ids);
+    const file = batchFile(owner, id);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const budget = reserveImageRuns(quote.modelRuns);
+    if (!budget.allowed) throw new Error(budget.error);
+    const jobs = quote.jobs.map(item => ({ id: randomUUID(), title: item.body.imageTitle }));
+    saveJson(file, { jobs, modelRuns: quote.modelRuns });
+    for (const [index, job] of jobs.entries()) {
+      runImage(owner, job.id, quote.jobs[index], { budgetReserved: true })
+        .catch(() => console.error('Kunne ikke lagre status for MCP-bildejobb i batch.'));
+    }
+    return imageBatch(owner, id);
+  }
+
   const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   const creates = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
   function createServer(account, origin) {
     const owner = account.id;
+    const batchEnabled = owner === imageBatchAccount;
     const server = new McpServer({ name: 'image-studio', version: '1.0.0' });
     function tool(name, description, inputSchema, annotations, handler) {
       server.registerTool(name, { description, inputSchema, annotations }, async input => {
@@ -320,6 +380,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     }, readOnly, ({ kind, videoTask } = {}) => {
       const catalogue = {};
       if (kind !== 'video') catalogue.image = { models: imageCatalogue(), defaultModel: defaultImageModel, aspectRatios, imagesPerDay: account.imagesPerDay,
+        ...(batchEnabled ? { maxBatchModelRuns: MAX_BATCH_RUNS } : {}),
         logos: ['wordmark-color', 'wordmark-white', 'mark-color', 'mark-white'] };
       if (kind !== 'image') {
         const video = videoStudio.catalogue();
@@ -336,7 +397,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       return { url: `${origin}/mcp/upload/${token}`, expiresInMinutes: 15, referenceRetentionHours: 24 };
     });
 
-    tool('studio_prepare_image', 'Validate image settings and prepare a job without calling providers. Show the user the format and number of model runs before asking to start.', {
+    const imageInput = {
       prompt: z.string().trim().min(1).max(12000).optional(),
       preset: z.literal('restore_vintage_photo').optional(),
       models: z.array(idString).min(1).max(13).optional(),
@@ -353,7 +414,9 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       title: z.string().max(160).optional(),
       keywords: z.string().max(1000).optional(),
       googleSearch: z.boolean().optional()
-    }, creates, ({ models, exact, imageAssetIds = [], brandGuidelines, logo, title, keywords, googleSearch, preset, ...body }) => {
+    };
+
+    function prepareImage({ models, exact, imageAssetIds = [], brandGuidelines, logo, title, keywords, googleSearch, preset, ...body }) {
       if (preset) {
         if (!imageAssetIds.length) throw new Error('Last opp originalfotoet for å bruke restaureringsvalget.');
         body.prompt ||= RESTORE_VINTAGE_PHOTO_PROMPT;
@@ -383,16 +446,45 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
           throw new Error(`${format.model} kan ikke levere ${body.aspectRatio} / ${resolution} med de valgte innstillingene. Velg en annen modell eller et annet format.`);
         }
       }
-      const id = createEntry(quotes, owner, { kind: 'image', body, exact, models, ids: imageAssetIds }, 20);
+      const quote = { kind: 'image', body, exact, models, ids: imageAssetIds };
       const outputFormat = body.outputFormat || 'standard';
       const bananaOutputUsd = chosen.length === 1 && chosen[0].id === 'gemini-nano-banana-3' && outputFormat !== 'layered-svg'
         ? { '1K': 0.0336, '2K': 0.0504, '4K': 0.113, '8K': 0.3402 }[resolution] : null;
       const note = outputFormat === 'layered-svg'
         ? 'Google fakturerer per generert rasterlag. Samlet pris avhenger av antall lag, input og resonnering.'
         : 'Eventuelt prisanslag gjelder bildeoutput. Input, resonnering og AI-navngivning avregnes separat.';
-      return { id, models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, outputFormat, exact, formats, modelSettings,
-        priceUsd: bananaOutputUsd, note };
+      return { quote, summary: { models, modelRuns: models.length, aspectRatio: body.aspectRatio, resolution, outputFormat, exact, formats, modelSettings,
+        priceUsd: bananaOutputUsd, note } };
+    }
+
+    tool('studio_prepare_image', 'Validate image settings and prepare a job without calling providers. Show the user the format and number of model runs before asking to start.', imageInput, creates, input => {
+      const { quote, summary } = prepareImage(input);
+      const id = createEntry(quotes, owner, quote, 20);
+      return { id, ...summary };
     });
+
+    if (batchEnabled) {
+      tool('studio_prepare_image_batch', 'Prepare several distinct design images in one request. Use defaults for the shared model and format, and one item per image. A batch can run up to 20 model invocations in parallel. Show the total model runs and price estimate when available, then ask the user once before calling studio_start with the batch ID. Poll studio_status for per-image results.', {
+        defaults: z.strictObject(imageInput).optional(),
+        items: z.array(z.strictObject(imageInput)).min(1).max(MAX_BATCH_RUNS)
+      }, creates, ({ defaults, items }) => {
+        const prepared = items.map((item, index) => {
+          try { return prepareImage({ ...defaults, ...item }); }
+          catch (error) { throw new Error(`Bilde ${index + 1}: ${error.message}`); }
+        });
+        const modelRuns = prepared.reduce((sum, item) => sum + item.summary.modelRuns, 0);
+        if (modelRuns > MAX_BATCH_RUNS) {
+          throw new Error('En bestilling kan ha opptil 20 modellkjøringer totalt. Hver valgt modell per motiv teller som én kjøring.');
+        }
+        const havePrices = prepared.every(item => typeof item.summary.priceUsd === 'number');
+        const priceUsd = havePrices ? Number(prepared.reduce((sum, item) => sum + item.summary.priceUsd, 0).toFixed(4)) : null;
+        const id = createEntry(quotes, owner, { kind: 'image_batch', modelRuns, jobs: prepared.map(item => item.quote) }, 20);
+        return { id, kind: 'image_batch', modelRuns, priceUsd,
+          items: prepared.map((item, index) => ({ index: index + 1, title: item.quote.body.imageTitle, ...item.summary })),
+          note: havePrices ? 'Summen gjelder bildeoutput. Input, resonnering og AI-navngivning avregnes separat.'
+            : 'Samlet pris er ikke tilgjengelig for alle modellvalg. Vis antall modellkjøringer og eventuelle delanslag.' };
+      });
+    }
 
     tool('studio_prepare_video', 'Validate video settings and reference files and return a USD estimate without starting generation. Show the estimate and ask the user to confirm.', {
       task: idString, model: idString, aspectRatio: idString, resolution: idString.optional(),
@@ -415,6 +507,8 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
     function status(id) {
       const image = imageJob(owner, id);
       if (image) return publicImageJob(image);
+      const batch = imageBatch(owner, id);
+      if (batch) return batch;
       const video = videoStudio.getMcpJob(owner, id);
       if (video) {
         const { width, height } = video.dimensions || {};
@@ -430,11 +524,9 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       if (existing) return existing;
       const quote = quotes.get(id);
       if (!quote || quote.owner !== owner || quote.expires < Date.now()) throw new Error('Forhåndsvisningen finnes ikke eller har utløpt.');
+      if (quote.kind === 'image_batch') return startImageBatch(account, id, quote);
       if (quote.kind === 'image') {
-        if (runningImages.size >= 2) throw new Error('To bildejobber kjører allerede. Prøv igjen om litt.');
-        if (account.imagesPerDay !== null && countImages(owner) + quote.models.length > account.imagesPerDay) {
-          throw new Error('Dagskvoten for bilder er brukt opp.');
-        }
+        checkImageCapacity(account, quote.models.length, false);
         runImage(owner, id, quote).catch(() => console.error('Kunne ikke lagre status for MCP-bildejobb.'));
         return status(id) || { id, status: 'attention', message: 'Kunne ikke lagre jobben. Ingen modell ble startet.' };
       }
@@ -457,13 +549,20 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, validateImageRe
       throw new Error('Jobben finnes ikke.');
     });
 
-    tool('studio_download_link', 'Create a 10-minute browser download link for one of your generated images or videos. Anyone with the link can download until expiry.', {
-      assetId
-    }, creates, ({ assetId: id }) => {
-      const asset = media(owner, id);
-      if (!asset || asset.createdAt || !fs.existsSync(asset.path)) throw new Error('Generert fil finnes ikke.');
-      const token = createEntry(grants, owner, { kind: 'download', assetId: id }, 10);
-      return { url: `${origin}/mcp/download/${token}`, expiresInMinutes: 10 };
+    tool('studio_download_link', 'Create 10-minute browser download links for generated images or videos. For a single result use assetId. Image batch users can pass up to 20 assetIds in one call. Anyone with a link can download until expiry.', {
+      assetId: assetId.optional(),
+      assetIds: z.array(assetId).min(1).max(MAX_BATCH_RUNS).optional()
+    }, creates, ({ assetId: id, assetIds: ids }) => {
+      if (Boolean(id) === Boolean(ids)) throw new Error('Oppgi enten assetId eller assetIds.');
+      if (ids && !batchEnabled) throw new Error('Oppgi én fil-ID med assetId.');
+      const requested = ids ? [...new Set(ids)] : [id];
+      for (const assetId of requested) {
+        const asset = media(owner, assetId);
+        if (!asset || asset.createdAt || !fs.existsSync(asset.path)) throw new Error('Generert fil finnes ikke.');
+      }
+      const tokens = createEntries(grants, owner, requested.map(assetId => ({ kind: 'download', assetId })), 10);
+      const links = tokens.map((token, index) => ({ assetId: requested[index], url: `${origin}/mcp/download/${token}` }));
+      return ids ? { links, expiresInMinutes: 10 } : { url: links[0].url, expiresInMinutes: 10 };
     });
 
     return server;

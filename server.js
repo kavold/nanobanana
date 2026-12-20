@@ -1677,7 +1677,7 @@ function validateImageRequest(body, files, { describeFormats = false } = {}) {
     selectedModels, inputFiles, logoFile, formats };
 }
 
-async function generateImages(body, files = [], { outputDirectory } = {}) {
+async function generateImages(body, files = [], { outputDirectory, budgetReserved = false } = {}) {
   let inputProcessing;
   try {
     let validated;
@@ -1706,9 +1706,11 @@ async function generateImages(body, files = [], { outputDirectory } = {}) {
       return { status: 400, data: { error: processingError.message } };
     }
 
-    const budgetResult = consumeGenerateBudget(selectedModels.length);
-    if (!budgetResult.allowed) {
-      return { status: 429, retryAfter: budgetResult.retryAfterSeconds, data: { error: budgetResult.error } };
+    if (!budgetReserved) {
+      const budgetResult = consumeGenerateBudget(selectedModels.length);
+      if (!budgetResult.allowed) {
+        return { status: 429, retryAfter: budgetResult.retryAfterSeconds, data: { error: budgetResult.error } };
+      }
     }
 
     const generationPrompt = buildGenerationPrompt(prompt, useIntuvioBrandGuidelines, logoFile);
@@ -1819,7 +1821,8 @@ const webSvgDirectory = path.join(studioData, 'svg');
 const videoStudio = require('./video-studio').createVideoStudio({ readEnv, directory: path.join(studioData, 'video') });
 const { createStudioMcp } = require('./studio-mcp');
 const studioMcp = createStudioMcp({
-  readEnv, videoStudio, generateImages, validateImageRequest, imageCatalogue, defaultImageModel: DEFAULT_IMAGE_MODEL,
+  readEnv, videoStudio, generateImages, reserveImageRuns: consumeGenerateBudget, validateImageRequest, imageCatalogue,
+  defaultImageModel: DEFAULT_IMAGE_MODEL,
   directory: path.join(studioData, 'mcp')
 });
 app.use('/mcp', studioMcp.router);

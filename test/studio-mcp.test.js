@@ -54,11 +54,21 @@ async function waitForCompletion(call, id) {
 test('real image route runs through authenticated MCP with isolated files, quotes and retries', async t => {
   const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: 'purple' } }).png().toBuffer();
   let paidCalls = 0;
+  let batchCalls = 0;
+  let releaseBatch;
+  const batchGate = new Promise(resolve => { releaseBatch = resolve; });
+  t.after(releaseBatch);
   const upstream = await listen(t, async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/images/generations') {
+      assert.match(JSON.parse(body).prompt, /Batchmotiv/);
+      batchCalls++;
+      await batchGate;
+      return res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }));
+    }
     if (req.url === '/images/edits') {
       paidCalls++;
       assert.match(body, /Intuvio Brand Guidelines/);
@@ -81,6 +91,7 @@ test('real image route runs through authenticated MCP with isolated files, quote
   Object.assign(process.env, {
     BASIC_AUTH_USERNAME: 'studio', BASIC_AUTH_PASSWORD: 'example',
     STUDIO_DATA_DIR: temporaryDirectory(t), MCP_ACCOUNTS_JSON: accounts, MCP_PUBLIC_URL: '',
+    MCP_IMAGE_BATCH_ACCOUNT_ID: 'bob', GENERATE_MAX_PER_HOUR: '22',
     GOOGLE_API_KEY: 'mock', OPENAI_API_KEY: 'mock',
     OPENAI_API_BASE_URL: upstream, GOOGLE_API_BASE_URL: upstream
   });
@@ -96,7 +107,10 @@ test('real image route runs through authenticated MCP with isolated files, quote
   const { image: catalogue } = (await call('catalogue', { kind: 'image' })).structuredContent;
   assert.ok(catalogue.models.some(model => model.connected));
   assert.equal(catalogue.imagesPerDay, 1);
-  assert.equal((await other('catalogue', { kind: 'image' })).structuredContent.image.imagesPerDay, null);
+  const batchCatalogue = (await other('catalogue', { kind: 'image' })).structuredContent.image;
+  assert.equal(batchCatalogue.imagesPerDay, null);
+  assert.equal(batchCatalogue.maxBatchModelRuns, 20);
+  assert.equal(catalogue.maxBatchModelRuns, undefined);
   assert.equal(catalogue.defaultModel, 'gpt-image-2.5-sunburst');
   const legacyGemini = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image'];
   assert.deepEqual(catalogue.models.filter(model => model.provider === 'google').map(model => model.id), ['gemini-nano-banana-3']);
@@ -168,6 +182,50 @@ test('real image route runs through authenticated MCP with isolated files, quote
   assert.match(svg.headers.get('content-type'), /image\/svg\+xml/);
   assert.match(svg.headers.get('content-disposition'), /^attachment/);
   assert.equal(await svg.text(), '<svg/>');
+
+  const defaults = { models: ['gpt-image-2.5-sunburst'], aspectRatio: '1:1' };
+  const items = Array.from({ length: 20 }, (_, i) => ({ prompt: `Batchmotiv ${i + 1}`, title: `Motiv ${i + 1}` }));
+  assert.equal((await call('prepare_image_batch', { defaults, items })).isError, true);
+  assert.equal((await other('prepare_image_batch', { defaults, items: [...items, items[0]] })).isError, true);
+  const twoModels = { ...defaults, models: [...defaults.models, sunburst] };
+  assert.equal((await other('prepare_image_batch', { defaults: twoModels, items: items.slice(0, 11) })).isError, true);
+
+  const { id: batchId, modelRuns } = (await other('prepare_image_batch', { defaults, items })).structuredContent;
+  assert.equal(modelRuns, 20);
+  assert.equal(batchCalls, 0);
+  assert.equal((await other('start', { id: batchId, confirmed: false })).isError, true);
+  assert.equal((await call('start', { id: batchId, confirmed: true })).isError, true);
+  const batchStarts = await Promise.all([
+    other('start', { id: batchId, confirmed: true }),
+    other('start', { id: batchId, confirmed: true })
+  ]);
+  assert.ok(batchStarts.every(result => result.structuredContent.jobs.length === 20));
+  try {
+    for (let i = 0; batchCalls < 20 && i < 100; i++) await sleep(25);
+    assert.equal(batchCalls, 20);
+    const running = (await other('status', { id: batchId })).structuredContent;
+    assert.equal(running.status, 'running');
+    assert.ok(running.jobs.every(job => job.status === 'running'));
+    const competing = (await other('prepare_image_batch', { defaults, items: [items[0]] })).structuredContent;
+    const busy = await other('start', { id: competing.id, confirmed: true });
+    assert.equal(busy.isError, true);
+    assert.match(busy.content[0].text, /plass til hele bestillingen/);
+    assert.equal((await call('status', { id: batchId })).isError, true);
+  } finally {
+    releaseBatch();
+  }
+  const batch = await waitForCompletion(other, batchId);
+  assert.deepEqual(batch.jobs.map(job => job.title), items.map(item => item.title));
+  const ids = batch.jobs.map(job => job.results[0].assetId);
+  const links = await other('download_link', { assetIds: ids });
+  assert.deepEqual(links.structuredContent.links.map(link => link.assetId), ids);
+  assert.equal((await call('download_link', { assetId: ids[0] })).isError, true);
+  const overflow = (await other('prepare_image_batch', { defaults, items: [items[0]] })).structuredContent;
+  const rejected = await other('start', { id: overflow.id, confirmed: true });
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.content[0].text, /Timekvoten/);
+  assert.equal(batchCalls, 20);
+
 });
 
 test('video MCP uses the existing quote, shared ledger, private results and per-person budget', async t => {
