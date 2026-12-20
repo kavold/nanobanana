@@ -11,6 +11,7 @@ const { normalizeUploadedImages } = require('./image-processing');
 const { saveExportImage } = require('./image-export');
 const { prepareImageExport, DEFAULT_DESCRIPTION_MODEL } = require('./image-description');
 const { suggestImageModels } = require('./image-model-advice');
+const { isWidgetUpload } = require('./image-upload-app');
 const {
   XAI_MAX_INPUT_IMAGES,
   requestXaiImage,
@@ -85,7 +86,8 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Cache-Control', 'private, no-store');
   if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  // The widget upload route authenticates with its own single-use grant, without cookies.
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !isWidgetUpload(req)) {
     const site = req.get('sec-fetch-site');
     if (site && !['same-origin', 'none'].includes(site)) {
       return res.status(403).json({ error: 'Forespørselen må komme fra appens egen side.' });

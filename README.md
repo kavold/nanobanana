@@ -278,6 +278,14 @@ Send objektet direkte i MCP og som JSON-tekst i multipart-feltet til `/generate`
 MCP-katalogen viser hvilke verdier som støttes. Fast og Quality for FLUX 3.1 velges
 som separate modeller og kan kjøres i samme sammenligning.
 
+For å laste opp et lokalt referansebilde i Claude, be om et opplastingsfelt
+fra Image Studio. `studio_upload_image` åpner et MCP App-felt i klienter
+som støtter det. Velg en JPG-, PNG-, WebP- eller HEIC-fil på opptil 50 MB.
+Feltet gir Claude fil-ID-en som `imageAssetIds` til neste melding.
+Du kan også trykke «Bruk bildet som referanse i Claude», eller kopiere
+fil-ID-en hvis klienten ikke støtter å sende den automatisk. En egendefinert
+Claude-tilkobling kan ikke hente en bildefil direkte fra Claude Design-canvaset.
+
 Du kan få en engangslenke til opplasting av referansefiler. Lim fil-ID-en
 siden viser inn i chatten. Opplastingslenken varer i 15 minutter, og
 referansefilen er tilgjengelig for bruk i 24 timer. Nedlastingslenker til

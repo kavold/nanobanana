@@ -38,7 +38,8 @@ async function connect(t, base, headers) {
   const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers } });
   await client.connect(transport);
   t.after(() => client.close());
-  return async (name, args = {}) => client.callTool({ name: `studio_${name}`, arguments: args });
+  const call = (name, args = {}) => client.callTool({ name: `studio_${name}`, arguments: args });
+  return Object.assign(call, { listTools: () => client.listTools(), readResource: uri => client.readResource({ uri }) });
 }
 
 async function waitForCompletion(call, id) {
@@ -138,6 +139,45 @@ test('real image route runs through authenticated MCP with isolated files, quote
   assert.equal(uploaded.status, 200);
   const assetId = (await uploaded.text()).match(/<code>([^<]+)<\/code>/)[1];
   assert.equal((await fetch(base + uploadPath)).status, 404);
+
+  const { tools } = await other.listTools();
+  const widgetTool = tools.find(item => item.name === 'studio_upload_image');
+  const widget = (await other.readResource(widgetTool._meta.ui.resourceUri)).contents[0];
+  assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
+  assert.match(widget.text, /type="file"/);
+  assert.match(widget.text, /updateModelContext/);
+  const { structuredContent: widgetUpload } = await other('upload_image');
+  const widgetPath = new URL(widgetUpload.uploadUrl).pathname;
+  assert.deepEqual(widget._meta.ui.csp.connectDomains, [new URL(widgetUpload.url).origin]);
+  const widgetOrigin = `https://${widget._meta.ui.domain}`;
+  const makeUpload = (bytes, mime = 'image/png') => {
+    const data = new FormData();
+    data.set('file', new Blob([bytes], { type: mime }), 'widget-reference.png');
+    return data;
+  };
+  const crossSite = await fetch(base + widgetPath, {
+    method: 'POST', headers: { Origin: 'https://wrong.example', 'Sec-Fetch-Site': 'cross-site' }, body: makeUpload(png)
+  });
+  assert.equal(crossSite.status, 403);
+  const invalid = await fetch(base + widgetPath, {
+    method: 'POST', headers: { Origin: widgetOrigin, 'Sec-Fetch-Site': 'cross-site' }, body: makeUpload('not an image')
+  });
+  assert.equal(invalid.status, 400);
+  const widgetResponse = await fetch(base + widgetPath, {
+    method: 'POST', headers: { Origin: widgetOrigin, 'Sec-Fetch-Site': 'cross-site' },
+    body: makeUpload(png, 'application/octet-stream')
+  });
+  assert.equal(widgetResponse.status, 200);
+  assert.equal(widgetResponse.headers.get('access-control-allow-origin'), widgetOrigin);
+  const { assetId: widgetId, mime } = await widgetResponse.json();
+  assert.equal(mime, 'image/png');
+  assert.equal((await fetch(base + widgetPath, {
+    method: 'POST', headers: { Origin: widgetOrigin, 'Sec-Fetch-Site': 'cross-site' }, body: makeUpload(png)
+  })).status, 404);
+  const widgetOptions = { prompt: 'Bruk referansen', aspectRatio: '1:1', imageAssetIds: [widgetId] };
+  assert.ok((await other('prepare_image', widgetOptions)).structuredContent?.id);
+  assert.equal((await call('prepare_image', widgetOptions)).isError, true);
+
 
   const options = {
     prompt: 'Et lilla kvadrat', aspectRatio: '1:1', models: ['gpt-image-2.5-sunburst'],

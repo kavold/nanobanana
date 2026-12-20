@@ -7,6 +7,7 @@ const sharp = require('sharp');
 const { z } = require('zod');
 const { modelDurations } = require('./video-catalogue');
 const { RESTORE_VINTAGE_PHOTO_PROMPT } = require('./public/image-presets');
+const { uploadAppUri, claudeWidgetDomain, loadUploadApp, registerUploadApp } = require('./image-upload-app');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
@@ -74,6 +75,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     throw new Error('Sett MCP_PUBLIC_URL til appens opprinnelse, for eksempel https://studio.example.com.');
   }
 
+  const uploadApp = loadUploadApp();
   const quotes = new Map();
   const grants = new Map();
   const runningImages = new Map();
@@ -189,9 +191,16 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
       <button>Last opp</button></form></html>`);
   });
 
-  router.post('/upload/:token', (req, res) => {
+  router.post(['/upload/:token', '/upload-widget/:token'], (req, res) => {
     const grant = getGrant(req.params.token, 'upload');
     if (!grant || grant.busy) return res.sendStatus(404);
+    const widget = req.path.startsWith('/upload-widget/');
+    if (widget) {
+      const origin = req.get('origin');
+      if (!grant.widgetOrigin || (origin !== grant.widgetOrigin && origin !== 'null')) return res.sendStatus(403);
+      res.vary('Origin');
+      res.set('Access-Control-Allow-Origin', origin);
+    }
     if (!req.is('multipart/form-data')) return res.sendStatus(415);
     const uploads = uploadsDir(grant.owner);
     fs.mkdirSync(uploads, { recursive: true, mode: 0o700 });
@@ -206,7 +215,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     multer({ storage, limits: { fileSize: maxUpload[grant.mediaKind], files: 1, fields: 0, parts: 2 } }).single('file')(req, res, async error => {
       try {
         const file = req.file;
-        if (error || !file?.size || !file.mimetype.startsWith(`${grant.mediaKind}/`)) {
+        if (error || !file?.size || (!widget && !file.mimetype.startsWith(`${grant.mediaKind}/`))) {
           throw new Error('Velg en fil med riktig medietype og størrelse.');
         }
         let mime = file.mimetype;
@@ -217,6 +226,7 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
         }
         saveJson(path.join(dest, 'asset.json'), { kind: grant.mediaKind, mime, createdAt: Date.now() });
         grants.delete(req.params.token);
+        if (widget) return res.json({ assetId: id, mime });
         res.type('html').send(`<!doctype html><html lang="nb"><meta charset="utf-8"><title>Referanse lastet opp</title>
           <h1>Referansen er lastet opp</h1><p>Kopier fil-ID-en til chatten:</p><p><code>${id}</code></p></html>`);
       } catch {
@@ -363,8 +373,9 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
     const owner = account.id;
     const batchEnabled = owner === imageBatchAccount;
     const server = new McpServer({ name: 'image-studio', version: '1.0.0' });
-    function tool(name, description, inputSchema, annotations, handler) {
-      server.registerTool(name, { description, inputSchema, annotations }, async input => {
+    registerUploadApp(server, origin, uploadApp);
+    function tool(name, description, inputSchema, annotations, handler, metadata) {
+      server.registerTool(name, { description, inputSchema, annotations, _meta: metadata }, async input => {
         try {
           const result = await handler(input);
           return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
@@ -396,6 +407,17 @@ function createStudioMcp({ readEnv, videoStudio, generateImages, reserveImageRun
       const token = createEntry(grants, owner, { kind: 'upload', mediaKind: kind }, 15);
       return { url: `${origin}/mcp/upload/${token}`, expiresInMinutes: 15, referenceRetentionHours: 24 };
     });
+
+    tool('studio_upload_image', 'Open a file picker inside this chat so the user can upload a local reference image. If no picker appears, show url as the fallback browser upload link. Wait for the image asset ID, then use it as imageAssetIds to prepare a generation. Opening this tool does not start generation.', {}, creates, () => {
+      const token = createEntry(grants, owner, {
+        kind: 'upload', mediaKind: 'image', widgetOrigin: `https://${claudeWidgetDomain(origin)}`
+      }, 15);
+      return {
+        url: `${origin}/mcp/upload/${token}`,
+        uploadUrl: `${origin}/mcp/upload-widget/${token}`,
+        expiresInMinutes: 15, referenceRetentionHours: 24, maxBytes: maxUpload.image
+      };
+    }, { ui: { resourceUri: uploadAppUri } });
 
     const imageInput = {
       prompt: z.string().trim().min(1).max(12000).optional(),

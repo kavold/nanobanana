@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.24.0",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "1.32.2",
     "dotenv": "^16.4.5",
     "express": "^4.22.3",

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Last opp referansebilde</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+    body { margin: 0; padding: 16px; }
+    h2 { font-size: 1rem; margin: 0 0 12px; }
+    form, section { display: grid; gap: 12px; justify-items: start; }
+    input { max-width: 100%; }
+    button { padding: 7px 12px; border: 1px solid; border-radius: 6px; cursor: pointer; }
+    button:disabled { cursor: default; }
+    p { margin: 10px 0; }
+    code { user-select: all; overflow-wrap: anywhere; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <h2>Last opp referansebilde</h2>
+  <form id="upload" aria-label="Last opp referansebilde">
+    <input id="file" type="file" name="file" aria-label="Velg referansebilde"
+      accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" required>
+    <button id="submit" disabled>Last opp</button>
+  </form>
+  <p id="status" role="status">Kobler til Image Studio …</p>
+  <a id="fallback" hidden target="_blank" rel="noopener noreferrer">Åpne opplastingssiden</a>
+  <section id="result" hidden aria-label="Opplastet referanse">
+    <span>Fil-ID <code id="asset-id"></code></span>
+    <button id="use" type="button">Bruk bildet som referanse i Claude</button>
+  </section>
+  <script type="module">
+    /* MCP_APPS_SDK */
+    {
+      const app = new McpUploadApp({ name: 'Image Studio Reference Upload', version: '1.0.0' }, {});
+      const form = document.getElementById('upload');
+      const picker = document.getElementById('file');
+      const status = document.getElementById('status');
+      const submit = document.getElementById('submit');
+      const fallback = document.getElementById('fallback');
+      const result = document.getElementById('result');
+      const use = document.getElementById('use');
+      let uploadUrl;
+      let maxBytes;
+      let reference;
+
+      app.ontoolresult = reply => {
+        if (uploadUrl) return;
+        try {
+          const info = reply.structuredContent ?? JSON.parse(reply.content?.[0]?.text ?? '{}');
+          const endpoint = new URL(info.uploadUrl);
+          const fallbackUrl = new URL(info.url);
+          if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.origin !== fallbackUrl.origin ||
+              !/^\/mcp\/upload-widget\/[a-f0-9]{64}$/.test(endpoint.pathname) ||
+              !/^\/mcp\/upload\/[a-f0-9]{64}$/.test(fallbackUrl.pathname) ||
+              !Number.isFinite(info.maxBytes)) throw new Error();
+          uploadUrl = endpoint.href;
+          maxBytes = info.maxBytes;
+          fallback.href = fallbackUrl.href;
+          fallback.hidden = false;
+          submit.disabled = false;
+          status.textContent = 'Velg et bilde på opptil 50 MB.';
+        } catch {
+          status.textContent = 'Opplastingen er ikke tilgjengelig. Be Claude åpne et nytt opplastingsfelt.';
+        }
+      };
+
+      function referenceMessage() {
+        return [{ type: 'text', text: `Bruk dette opplastede referansebildet fra Image Studio. Fil-ID: ${reference}. Send fil-ID-en i imageAssetIds når du forbereder en bildejobb. Vent på min bekreftelse før du starter en betalt jobb.` }];
+      }
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!uploadUrl || submit.disabled || reference) return;
+        const file = picker.files?.[0];
+        if (!file?.size || file.size > maxBytes) {
+          status.textContent = 'Velg et bilde på opptil 50 MB.';
+          return;
+        }
+        submit.disabled = true;
+        status.textContent = 'Laster opp bildet …';
+        try {
+          const body = new FormData(form);
+          const response = await fetch(uploadUrl, { method: 'POST', body, credentials: 'omit', referrerPolicy: 'no-referrer' });
+          if (!response.ok) {
+            if (response.status === 429) throw new Error('Du har nådd grensen for opplastede referansebilder.');
+            throw new Error('Opplastingen feilet. Prøv igjen eller åpne opplastingssiden.');
+          }
+          const data = await response.json();
+          if (!/^[a-f0-9-]{36}$/.test(data.assetId)) throw new Error('Image Studio returnerte ingen gyldig fil-ID.');
+          reference = data.assetId;
+          document.getElementById('asset-id').textContent = reference;
+          form.hidden = true;
+          fallback.hidden = true;
+          result.hidden = false;
+          status.textContent = 'Bildet er lastet opp.';
+          app.updateModelContext({
+            content: referenceMessage(), structuredContent: { imageAssetIds: [reference] }
+          }).then(() => {
+            status.textContent = 'Bildet er tilgjengelig for Claude i neste melding.';
+          }).catch(() => {});
+        } catch (error) {
+          status.textContent = error.message || 'Opplastingen feilet. Prøv opplastingssiden.';
+          submit.disabled = false;
+        }
+      });
+
+      use.addEventListener('click', async () => {
+        if (!reference || use.disabled) return;
+        use.disabled = true;
+        try {
+          const response = await app.sendMessage({ role: 'user', content: referenceMessage() });
+          if (response.isError) throw new Error();
+          status.textContent = 'Referansebildet er sendt til Claude.';
+        } catch {
+          status.textContent = 'Claude kunne ikke motta fil-ID-en automatisk. Kopier fil-ID-en til chatten.';
+        } finally {
+          use.disabled = false;
+        }
+      });
+
+      app.connect().catch(() => {
+        status.textContent = 'Kunne ikke koble opplastingsfeltet til Claude. Bruk opplastingslenken i chatten.';
+      });
+    }
+  </script>
+</body>
+</html>
